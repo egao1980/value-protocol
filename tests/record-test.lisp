@@ -1,5 +1,7 @@
 (in-package #:value-protocol/tests)
 
+(defconstant +origin+ (if (boundp '+origin+) (symbol-value '+origin+) (point 0d0 5d0)))
+
 (deftest construct-and-read
   (let ((p (point 1d0 2d0)))
     (ok (point-p p))
@@ -137,3 +139,13 @@
       (ok (equal (list 'scratch new) seen))
       (ok (equal '(a b) (record-fields 'scratch))))
     (value-protocol::register-record 'scratch new nil)))
+
+(deftest literal-fields-fold
+  ;; A read from a literal record or a constant is done at compile time.
+  (let ((expand (compiler-macro-function 'point-y)))
+    (ok (equal ''5d0 (funcall expand '(point-y +origin+) nil)))
+    (ok (equal ''2d0 (funcall expand (list 'point-y (point 1d0 2d0)) nil)))
+    (ok (equal ''2d0 (funcall expand (list 'point-y (list 'quote (point 1d0 2d0))) nil)))
+    (ok (equal '(point-y p) (funcall expand '(point-y p) nil)) "a variable is left alone"))
+  (ok (= 5d0 (point-y +origin+)))
+  (ok (= 2d0 (point-y #.(point 1d0 2d0)))))

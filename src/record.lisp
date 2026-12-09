@@ -48,6 +48,19 @@
                (declare (type fixnum ,ii))
                ,(read-form info (append path (list field)) vv ii))))))))
 
+(defun folded-read (record field form env)
+  "Expansion of a read of FIELD from FORM when FORM is a literal record or a
+constant variable holding one, else NIL."
+  (let ((object (cond ((not (find-class record nil)) nil) ; type not known yet at compile time
+                      ((typep form record) form)
+                      ((and (consp form) (eq (car form) 'quote) (typep (second form) record))
+                       (second form))
+                      ((and (symbolp form) (constantp form env) (boundp form)
+                            (typep (symbol-value form) record))
+                       (symbol-value form)))))
+    (when object
+      `(quote ,(funcall (slot-reader-name record field) object)))))
+
 (defun reader-setf-expansion (record field place env)
   "SETF of a field replaces the record held in PLACE with an updated copy.
 On a flat place it writes the storage directly."
@@ -197,7 +210,9 @@ in PLACE."
                  append
                  `((defun ,reader (record) (,slot-reader record))
                    (define-compiler-macro ,reader (&whole form record &environment env)
-                     (or (fused-read ',f record env) form))
+                     (or (fused-read ',f record env)
+                         (folded-read ',name ',f record env)
+                         form))
                    (define-setf-expander ,reader (place &environment env)
                      (reader-setf-expansion ',name ',f place env))))
          ;; equality
