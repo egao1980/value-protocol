@@ -78,6 +78,67 @@
     (setf (point-x (named-at (named-vref v 1))) 4d0)
     (ok (value= (point 4d0 1d0) (named-at (named-vref v 1))))))
 
+(deftest store-by-fields
+  (let ((v (make-point-vector 3)))
+    (point-vset v 1 4d0 5d0)
+    (ok (value= (point 4d0 5d0) (point-vref v 1)))
+    (ok (value= (point 0d0 0d0) (point-vref v 0)))
+    (ok (value= (point 0d0 0d0) (point-vref v 2))))
+  (let ((v (make-segment-vector 2)))
+    (segment-vset v 1 (point 1d0 2d0) (point 3d0 4d0))
+    (ok (value= (segment (point 1d0 2d0) (point 3d0 4d0)) (segment-vref v 1))))
+  (let ((v (make-named-vector 2)))
+    (named-vset v 0 "x" (point 1d0 1d0))
+    (ok (string= "x" (named-label (named-vref v 0))))))
+
+(deftest iteration
+  (let ((v (make-point-vector 5)))
+    (do-value-vector ((point x y) v :index i)
+      (setf x (float i 1d0)
+            y (* 2 x)))
+    (ok (value= (point 3d0 6d0) (point-vref v 3)))
+    (ok (= 30d0 (let ((sum 0d0))
+                  (do-value-vector ((point x (why y)) v :result sum)
+                    (incf sum (+ x why))))))
+    (do-value-vector ((point y) v :start 1 :end 3)
+      (incf y 100d0))
+    (ok (equal '(0d0 102d0 104d0 6d0 8d0)
+               (loop for i below 5 collect (point-y (point-vref v i)))))
+    (ok (signals (do-value-vector ((point x) v :end 6) x) 'error)))
+  (testing "nested and boxed"
+    (let ((v (make-segment-vector 2)))
+      (do-value-vector ((segment a b) v)
+        (setf (point-x a) 1d0
+              b (point 2d0 2d0)))
+      (ok (value= (segment (point 1d0 0d0) (point 2d0 2d0)) (segment-vref v 1))))
+    (let ((v (make-named-vector 2)))
+      (do-value-vector ((named label) v :index i)
+        (setf label (format nil "n~D" i)))
+      (ok (string= "n1" (named-label (named-vref v 1)))))))
+
+(defmacro element (v i) `(point-vref ,v ,i))
+
+(deftest fusion-sees-through-macros
+  (let ((v (make-point-vector 2)))
+    (setf (point-x (element v 1)) 2d0)
+    (ok (= 2d0 (point-x (element v 1))))
+    (symbol-macrolet ((e (point-vref v 1)))
+      (incf (point-y e) 3d0)
+      (ok (= 3d0 (point-y e))))
+    (ok (value= (point 2d0 3d0) (point-vref v 1)))))
+
+(deftest shadowed-accessors-are-left-alone
+  ;; A local function with the name of an accessor is not the accessor.
+  (let ((v (make-point-vector 1 :initial-element (point 1d0 1d0))))
+    (flet ((point-vref (vector index)
+             (declare (ignore vector index))
+             (point 7d0 7d0)))
+      ;; Only SBCL and CCL let the library see the local function.
+      #+(or sbcl ccl)
+      (ok (= 7d0 (point-x (point-vref v 0))))
+      #-(or sbcl ccl)
+      (ok (member (point-x (point-vref v 0)) '(1d0 7d0))))))
+
 (defun random-point (state)
   (point (float (random 100 state) 1d0) (float (random 100 state) 1d0)))
 
@@ -117,11 +178,23 @@
     (declare (type point-vector v) (optimize speed))
     (dotimes (i (value-vector-length v))
       (incf (point-y (point-vref v i)) 1d0)))
+  (declaim (notinline refill sum-iterating))
+  (defun refill (v)
+    (declare (type point-vector v) (optimize speed))
+    (dotimes (i (value-vector-length v))
+      (point-vset v i (float i 1d0) 1d0)))
+  (defun sum-iterating (v)
+    (declare (type point-vector v) (optimize speed))
+    (let ((sum 0d0))
+      (declare (type double-float sum))
+      (do-value-vector ((point x y) v :result (> sum -1d0))
+        (incf y 1d0)
+        (incf sum (+ x y)))))
 
   (deftest fused-access-does-not-allocate
     (let ((v (make-point-vector 10000)))
-      (sum-xs v) (bump-ys v)
+      (sum-xs v) (bump-ys v) (refill v) (sum-iterating v)
       (let ((before (sb-ext:get-bytes-consed)))
-        (dotimes (k 20) (sum-xs v) (bump-ys v))
+        (dotimes (k 20) (sum-xs v) (bump-ys v) (refill v) (sum-iterating v))
         (ok (< (- (sb-ext:get-bytes-consed) before) 4096)
-            "400,000 field reads and 200,000 writes allocate nothing")))))
+            "field reads, field writes, stores by fields and iteration allocate nothing")))))

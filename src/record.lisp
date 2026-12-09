@@ -37,10 +37,9 @@
           do (setf form `(hash-mix ,form ,(field-hash-form field value))))
     form))
 
-(defun fused-read (record field form)
-  "Expansion of (RECORD-FIELD FORM) when FORM is a flat place, else NIL."
-  (declare (ignore record))
-  (multiple-value-bind (top v i path) (resolve-flat-place form)
+(defun fused-read (field form env)
+  "Expansion of a read of FIELD from FORM when FORM is a flat place, else NIL."
+  (multiple-value-bind (top v i path) (resolve-flat-place form env)
     (when top
       (let ((info (find-record top)))
         (when (record-info-flat info)
@@ -53,7 +52,7 @@
   "SETF of a field replaces the record held in PLACE with an updated copy.
 On a flat place it writes the storage directly."
   (let ((store (gensym "NEW")))
-    (multiple-value-bind (top v i path) (resolve-flat-place place)
+    (multiple-value-bind (top v i path) (resolve-flat-place place env)
       (if (and top (record-info-flat (find-record top)))
           (let ((info (find-record top))
                 (vv (gensym "V")) (ii (gensym "I"))
@@ -76,6 +75,8 @@ On a flat place it writes the storage directly."
          (flat (record-info-flat info))
          (vector (vector-name name))
          (vref (vref-name name))
+         (vset (vset-name name))
+         (field-names (mapcar #'field-name (record-info-fields info)))
          (maker (sym name "MAKE-~A-VECTOR" name))
          (raw-maker (sym name "%MAKE-~A-VECTOR" name))
          (columns (if flat (record-info-columns info) '((t . 1))))
@@ -91,7 +92,7 @@ On a flat place it writes the storage directly."
                 for slot in slot-names
                 collect `(,slot (error "no storage")
                                 :type (simple-array ,element-type (*)) :read-only t)))
-      (declaim (inline ,vref (setf ,vref)))
+      (declaim (inline ,vref (setf ,vref) ,vset))
       (defun ,vref (vector index)
         (declare (type ,vector vector) (type fixnum index))
         ,(if flat
@@ -103,6 +104,14 @@ On a flat place it writes the storage directly."
              (write-form info '() 'vector 'index 'record)
              `(setf (svref (,(first column-names) vector) index) record))
         record)
+      (defun ,vset (vector index ,@field-names)
+        ,(format nil "Store the ~A with these field values at INDEX. Builds no record." name)
+        (declare (type ,vector vector) (type fixnum index))
+        ,@(if flat
+              (loop for f in field-names
+                    collect (write-form info (list f) 'vector 'index f))
+              `((setf (svref (,(first column-names) vector) index) (,name ,@field-names))))
+        (values))
       (defun ,maker (length &key (initial-element (,(sym name "MAKE-~A" name))))
         ,(format nil "A vector of LENGTH ~A records, each INITIAL-ELEMENT." name)
         (check-type length (integer 0 ,(floor array-dimension-limit
@@ -187,8 +196,8 @@ in PLACE."
                  for slot-reader in slot-readers
                  append
                  `((defun ,reader (record) (,slot-reader record))
-                   (define-compiler-macro ,reader (&whole form record)
-                     (or (fused-read ',name ',f record) form))
+                   (define-compiler-macro ,reader (&whole form record &environment env)
+                     (or (fused-read ',f record env) form))
                    (define-setf-expander ,reader (place &environment env)
                      (reader-setf-expansion ',name ',f place env))))
          ;; equality
@@ -243,7 +252,7 @@ in PLACE."
          ,@(vector-definitions info)
          ',name)))))
 
-(defmacro with-value ((record-name &rest bindings) form &body body)
+(defmacro with-value ((record-name &rest bindings) form &body body &environment env)
   "Bind fields of the record FORM to variables.
 
   (with-value (point x (py y)) p (+ x py))
@@ -256,7 +265,7 @@ a flat value vector, no record is built."
     (dolist (pair pairs)
       (unless (find (second pair) (record-info-fields info) :key #'field-name)
         (error "~S is not a field of ~S." (second pair) record-name)))
-    (multiple-value-bind (top v i path) (resolve-flat-place form)
+    (multiple-value-bind (top v i path) (resolve-flat-place form env)
       (if (and top (record-info-flat (find-record top)))
           (let ((vv (gensym "V")) (ii (gensym "I")))
             `(let ((,vv ,v) (,ii ,i))
@@ -270,3 +279,36 @@ a flat value vector, no record is built."
                (let ,(loop for (var field) in pairs
                            collect `(,var (,(slot-reader-name record-name field) ,g)))
                  ,@body)))))))
+
+(defmacro do-value-vector (((record-name &rest bindings) vector
+                            &key index (start 0) end result)
+                           &body body)
+  "Run BODY for each element of the typed value vector VECTOR.
+
+  (do-value-vector ((point x (py y)) v :index i)
+    (incf x py))
+
+A binding is a field name, or (variable field). Each variable is a place: a
+read reads the vector, SETF writes it, and no record is built. INDEX names a
+variable bound to the element index. START and END bound the range."
+  (let* ((info (find-record record-name))
+         (pairs (loop for b in bindings collect (if (consp b) b (list b b))))
+         (vv (gensym "VECTOR"))
+         (ee (gensym "END"))
+         (ii (or index (gensym "INDEX"))))
+    (dolist (pair pairs)
+      (unless (find (second pair) (record-info-fields info) :key #'field-name)
+        (error "~S is not a field of ~S." (second pair) record-name)))
+    `(let* ((,vv ,vector)
+            (,ee (or ,end (value-vector-length ,vv))))
+       (declare (type ,(vector-name record-name) ,vv) (type fixnum ,ee))
+       (assert (<= 0 ,start ,ee (value-vector-length ,vv)) ()
+               "Range ~D..~D is outside a vector of ~D elements."
+               ,start ,ee (value-vector-length ,vv))
+       (do ((,ii ,start (1+ ,ii)))
+           ((>= ,ii ,ee) ,result)
+         (declare (type fixnum ,ii))
+         (symbol-macrolet ,(loop for (var field) in pairs
+                                 collect `(,var (,(reader-name record-name field)
+                                                 (,(vref-name record-name) ,vv ,ii))))
+           ,@body)))))

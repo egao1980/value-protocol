@@ -50,6 +50,7 @@
 (defun slot-reader-name (record field) (sym record "%~A-~A" record field))
 (defun vector-name (record) (sym record "~A-VECTOR" record))
 (defun vref-name (record) (sym record "~A-VREF" record))
+(defun vset-name (record) (sym record "~A-VSET" record))
 (defun column-name (record k) (sym record "%~A-VECTOR-C~D" record k))
 (defun with-name (record) (sym record "~A-WITH" record))
 (defun equal-name (record) (sym record "~A=" record))
@@ -132,23 +133,43 @@
 
 ;;; Flat places: a typed vref form, or a reader applied to a flat place.
 
-(defun resolve-flat-place (form)
+(defun local-function-p (name env)
+  "True when NAME is known to be a local function or macro in ENV. Only SBCL
+and CCL can tell; elsewhere the answer is always false."
+  (declare (ignorable name env))
+  #+sbcl (nth-value 1 (sb-cltl2:function-information name env))
+  #+ccl (nth-value 1 (ccl:function-information name env))
+  #-(or sbcl ccl) nil)
+
+(defun resolve-flat-place (form &optional env)
   "When FORM reads an element (or a nested record field of one) from a typed
 value vector, return the record type, the vector form, the index form and the
-field path."
-  (loop while (and (consp form) (eq (car form) 'the) (= (length form) 3))
-        do (setf form (third form)))
-  (when (and (consp form) (symbolp (car form)))
-    (let ((vector-type (gethash (car form) *vref-accessors*))
-          (reader (gethash (car form) *readers*)))
-      (cond ((and vector-type (= (length form) 3))
-             (values vector-type (second form) (third form) '()))
-            ((and reader (= (length form) 2))
-             (destructuring-bind (record . field) reader
-               (when (eq :record (field-kind (find-field record field)))
-                 (multiple-value-bind (top v i path) (resolve-flat-place (second form))
-                   (when top
-                     (values top v i (append path (list field))))))))))))
+field path. Macros and symbol macros in FORM are expanded to find out."
+  (loop
+    (loop while (and (consp form) (eq (car form) 'the) (= (length form) 3))
+          do (setf form (third form)))
+    (cond ((and (consp form) (symbolp (car form))
+                (not (local-function-p (car form) env))
+                (or (gethash (car form) *vref-accessors*)
+                    (gethash (car form) *readers*)))
+           (return))
+          ((or (symbolp form)
+               (and (consp form) (symbolp (car form)) (macro-function (car form) env)))
+           (multiple-value-bind (expansion expanded) (macroexpand-1 form env)
+             (if expanded
+                 (setf form expansion)
+                 (return-from resolve-flat-place nil))))
+          (t (return-from resolve-flat-place nil))))
+  (let ((vector-type (gethash (car form) *vref-accessors*))
+        (reader (gethash (car form) *readers*)))
+    (cond ((and vector-type (= (length form) 3))
+           (values vector-type (second form) (third form) '()))
+          ((and reader (= (length form) 2))
+           (destructuring-bind (record . field) reader
+             (when (eq :record (field-kind (find-field record field)))
+               (multiple-value-bind (top v i path) (resolve-flat-place (second form) env)
+                 (when top
+                   (values top v i (append path (list field)))))))))))
 
 (defun path-field (info path)
   "The field descriptor at PATH below the record INFO."
