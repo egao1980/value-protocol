@@ -91,6 +91,38 @@
     (named-vset v 0 "x" (point 1d0 1d0))
     (ok (string= "x" (named-label (named-vref v 0))))))
 
+(deftest store-opens-constructor-calls
+  (let ((v (make-segment-vector 2))
+        (order '()))
+    (flet ((note-order (tag value) (push tag order) value))
+      (segment-vset v 1
+                    (point (note-order :ax 1d0) (note-order :ay 2d0))
+                    (point (note-order :bx 3d0) (note-order :by 4d0))))
+    (ok (value= (segment (point 1d0 2d0) (point 3d0 4d0)) (segment-vref v 1)))
+    (ok (equal '(:ax :ay :bx :by) (reverse order)) "arguments are evaluated once, in order")
+    (testing "nothing is stored when a later argument fails"
+      (ok (signals (segment-vset v 0 (point 9d0 9d0) (point 9d0 (error "no")))
+                   'error))
+      (ok (value= (make-segment) (segment-vref v 0))))))
+
+#+sbcl
+(deftest fused-writes-check-the-field-type
+  (let ((v (make-pixel-vector 1))
+        (too-big (eval 256))
+        (not-a-float (eval 1)))
+    (ok (signals (setf (pixel-r (pixel-vref v 0)) too-big) 'type-error))
+    (ok (signals (pixel-vset v 0 1 2 3 not-a-float #\a) 'type-error))
+    (ok (value= (make-pixel) (pixel-vref v 0)))))
+
+(deftest awkward-field-names
+  (let ((v (make-slice-vector 2)))
+    (slice-vset v 1 1 2 3 4)
+    (ok (value= (slice 1 2 3 4) (slice-vref v 1)))
+    (ok (value= (slice 1 2 9 4) (slice-with (slice-vref v 1) :length 9)))
+    (do-value-vector ((slice vector index length record) v :start 1)
+      (setf vector (+ index length record)))
+    (ok (= 9 (slice-vector (slice-vref v 1))))))
+
 (deftest iteration
   (let ((v (make-point-vector 5)))
     (do-value-vector ((point x y) v :index i)
@@ -183,6 +215,11 @@
     (declare (type point-vector v) (optimize speed))
     (dotimes (i (value-vector-length v))
       (point-vset v i (float i 1d0) 1d0)))
+  (declaim (notinline refill-segments))
+  (defun refill-segments (v)
+    (declare (type segment-vector v) (optimize speed))
+    (dotimes (i (value-vector-length v))
+      (segment-vset v i (point (float i 1d0) 1d0) (point 2d0 3d0))))
   (defun sum-iterating (v)
     (declare (type point-vector v) (optimize speed))
     (let ((sum 0d0))
@@ -197,4 +234,10 @@
       (let ((before (sb-ext:get-bytes-consed)))
         (dotimes (k 20) (sum-xs v) (bump-ys v) (refill v) (sum-iterating v))
         (ok (< (- (sb-ext:get-bytes-consed) before) 4096)
-            "field reads, field writes, stores by fields and iteration allocate nothing")))))
+            "field reads, field writes, stores by fields and iteration allocate nothing")))
+    (let ((v (make-segment-vector 10000)))
+      (refill-segments v)
+      (let ((before (sb-ext:get-bytes-consed)))
+        (dotimes (k 20) (refill-segments v))
+        (ok (< (- (sb-ext:get-bytes-consed) before) 4096)
+            "a store with nested constructor calls allocates nothing")))))

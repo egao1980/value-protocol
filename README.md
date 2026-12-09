@@ -4,7 +4,7 @@ Immutable value records for Common Lisp, with structural equality and flat vecto
 
 A value record is a small immutable struct that has no identity, like a number. Two records with the same fields are the same value. Because of that rule the library can store records flat in specialised arrays and copy them freely.
 
-**Status:** alpha, 0.2.1. Design and measurements: [value-record brief](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/value-record.md) · tracking issue [cl-stack#732](https://github.com/egao1980/cl-stack/issues/732).
+**Status:** alpha, 0.2.2. Design and measurements: [value-record brief](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/value-record.md) · tracking issue [cl-stack#732](https://github.com/egao1980/cl-stack/issues/732).
 
 ## Records
 
@@ -64,6 +64,7 @@ Every record type gets a vector type.
   (incf (point-y (point-vref v 0)) 1d0) ; one array read and one write
   (with-value (point x y) (point-vref v 0) (+ x y))
   (point-vset v 1 3d0 4d0)              ; store by fields, no record is built
+  ;; a nested constructor call is opened too: (segment-vset sv i (point 1d0 2d0) (point 3d0 4d0))
   (do-value-vector ((point x y) v :index i)
     (setf x (float i 1d0))              ; X and Y are places in the vector
     (incf y x)))
@@ -75,6 +76,7 @@ Every record type gets a vector type.
 - Field access is fused only through the typed accessor (`point-vref`), and only when the compiler macro can see it: written out as above, or behind a macro or symbol macro. A record passed through a variable or a function call is built first. `do-value-vector` is the easy way to stay fused.
 - `(setf (point-vref v i) (point a b))` builds the record and then stores it. `point-vset` does not.
 - `do-value-vector` also takes `:start`, `:end` and `:result`.
+- Fused writes check the declared field type before anything is stored (as strictly as the implementation checks `the`).
 - A local function named like an accessor is respected on SBCL and CCL. Other implementations cannot tell the library about it, so do not shadow accessor names there.
 - The generic `vref` and `make-value-vector` always work but build records.
 - An element wider than one word can be seen half-written by another thread. Lock around shared writes.

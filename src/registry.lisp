@@ -218,5 +218,39 @@ V and I must be variables."
         (spread (record-info-name info) '())
         (let ((field (path-field info path)))
           (ecase (field-kind field)
-            (:leaf `(setf ,(cell-form info (find-leaf info path) v i) ,value))
+            (:leaf (let ((leaf (find-leaf info path)))
+                     ;; the array only checks its own element type
+                     `(setf ,(cell-form info leaf v i) (the ,(leaf-type leaf) ,value))))
             (:record (spread (field-type field) path)))))))
+
+(defun constructor-call-p (form record-name env)
+  "True when FORM is written as a call of the positional constructor of RECORD-NAME."
+  (and (consp form)
+       (eq (car form) record-name)
+       (not (local-function-p record-name env))
+       (= (length (cdr form))
+          (length (record-info-fields (find-record record-name))))))
+
+(defun flatten-store (info path value v i env)
+  "Bindings and store forms that put VALUE (a form) at PATH of element I of V.
+A constructor call in VALUE is opened: its arguments go to the storage and no
+record is built. Every value form is evaluated once, in order, before any store."
+  (let ((field (path-field info path)))
+    (cond ((eq :leaf (field-kind field))
+           (let ((g (gensym (symbol-name (field-name field)))))
+             ;; checked here, so a bad value stops the store before it starts
+             (values (list (list g `(the ,(field-type field) ,value)))
+                     (list (write-form info path v i g)))))
+          ((constructor-call-p value (field-type field) env)
+           (let ((bindings '()) (stores '()))
+             (loop for f in (record-info-fields (find-record (field-type field)))
+                   for argument in (cdr value)
+                   do (multiple-value-bind (b s)
+                          (flatten-store info (append path (list (field-name f))) argument v i env)
+                        (setf bindings (append bindings b)
+                              stores (append stores s))))
+             (values bindings stores)))
+          (t
+           (let ((g (gensym (symbol-name (field-name field)))))
+             (values (list (list g `(the ,(field-type field) ,value)))
+                     (list (write-form info path v i g))))))))
