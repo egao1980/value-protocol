@@ -25,3 +25,8 @@
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
+
+(defsystem "value-protocol/bench"
+  :depends-on ("value-protocol")
+  :pathname "bench"
+  :components ((:file "bench")))
