@@ -1,0 +1,201 @@
+(in-package #:value-protocol)
+
+;;; What the macros know about each record type, at compile time and at load time.
+
+(defstruct (field (:copier nil))
+  (name nil :type symbol :read-only t)
+  (type t :read-only t)
+  (default nil :read-only t)
+  ;; :leaf (number or character with a specialised array), :record, :boxed
+  (kind :boxed :type keyword :read-only t))
+
+(defstruct (leaf (:copier nil))
+  (path nil :type list :read-only t)       ; field names from the top record
+  (type t :read-only t)
+  (element-type t :read-only t)
+  (column 0 :type fixnum)
+  (offset 0 :type fixnum))
+
+(defstruct (record-info (:copier nil))
+  (name nil :type symbol :read-only t)
+  (spec nil :type list :read-only t)       ; ((name default type) ...), for redefinition checks
+  (intern nil :read-only t)
+  (fields nil :type list :read-only t)
+  (leaves nil :type list :read-only t)     ; NIL when the record is not flat
+  (columns nil :type list :read-only t)    ; ((element-type . stride) ...)
+  (flat nil :read-only t))
+
+(defvar *records* (make-hash-table :test 'eq))
+(defvar *readers* (make-hash-table :test 'eq)
+  "Reader function name -> (record . field).")
+(defvar *vref-accessors* (make-hash-table :test 'eq)
+  "Typed vref function name -> record.")
+
+(defvar *pending-record* nil
+  "The record a DEFINE-VALUE-RECORD form is expanding, before it is registered.")
+
+(defun find-record (name &optional (errorp t))
+  (or (and *pending-record* (eq name (record-info-name *pending-record*)) *pending-record*)
+      (and (symbolp name) (values (gethash name *records*)))
+      (and errorp (error 'unknown-record :name name))))
+
+(defun find-field (record-name field-name)
+  (find field-name (record-info-fields (find-record record-name)) :key #'field-name))
+
+(defun sym (like control &rest args)
+  "A symbol in the package of LIKE."
+  (intern (apply #'format nil control args) (symbol-package like)))
+
+(defun reader-name (record field) (sym record "~A-~A" record field))
+(defun slot-reader-name (record field) (sym record "%~A-~A" record field))
+(defun vector-name (record) (sym record "~A-VECTOR" record))
+(defun vref-name (record) (sym record "~A-VREF" record))
+(defun column-name (record k) (sym record "%~A-VECTOR-C~D" record k))
+(defun with-name (record) (sym record "~A-WITH" record))
+(defun equal-name (record) (sym record "~A=" record))
+(defun hash-name (record) (sym record "~A-HASH" record))
+
+(defun leaf-type-p (type)
+  (and (not (member type '(t nil)))
+       (subtypep type '(or number character))
+       (not (eq t (upgraded-array-element-type type)))))
+
+(defun classify-type (type)
+  (cond ((and (symbolp type) (find-record type nil)) :record)
+        ((leaf-type-p type) :leaf)
+        (t :boxed)))
+
+(defun compute-leaves (fields)
+  "Flattened leaves of FIELDS, or :BOXED when some field cannot be stored flat."
+  (let ((leaves '()))
+    (dolist (f fields (nreverse leaves))
+      (ecase (field-kind f)
+        (:boxed (return :boxed))
+        (:leaf (push (make-leaf :path (list (field-name f))
+                                :type (field-type f)
+                                :element-type (upgraded-array-element-type (field-type f)))
+                     leaves))
+        (:record
+         (let ((inner (find-record (field-type f))))
+           (unless (record-info-flat inner) (return :boxed))
+           (dolist (l (record-info-leaves inner))
+             (push (make-leaf :path (cons (field-name f) (leaf-path l))
+                              :type (leaf-type l)
+                              :element-type (leaf-element-type l))
+                   leaves))))))))
+
+(defun assign-columns (leaves)
+  "Give each leaf a column and an offset. Returns ((element-type . stride) ...)."
+  (let ((columns '()))
+    (dolist (l leaves)
+      (let ((col (assoc (leaf-element-type l) columns :test #'equal)))
+        (unless col
+          (setf col (cons (leaf-element-type l) 0)
+                columns (append columns (list col))))
+        (setf (leaf-column l) (position col columns)
+              (leaf-offset l) (cdr col))
+        (incf (cdr col))))
+    columns))
+
+(defun compute-record-info (name spec intern)
+  (let* ((fields (loop for (fname default type) in spec
+                       collect (make-field :name fname :type type :default default
+                                           :kind (classify-type type))))
+         (leaves (compute-leaves fields))
+         (flat (and (listp leaves) (not (null leaves)))))
+    (make-record-info :name name :spec spec :intern intern :fields fields
+                      :leaves (and flat leaves)
+                      :columns (and flat (assign-columns leaves))
+                      :flat flat)))
+
+(defun register-record (name spec intern)
+  "Record NAME in the registry. A change of slots signals RECORD-REDEFINITION."
+  (let ((old (find-record name nil)))
+    (when (and old (not (equal (record-info-spec old) spec)))
+      (restart-case (error 'record-redefinition :name name
+                                                :old-slots (record-info-spec old)
+                                                :new-slots spec)
+        (continue ()
+          :report "Redefine the record."
+          nil)))
+    (let ((info (compute-record-info name spec intern)))
+      (setf (gethash name *records*) info)
+      (dolist (f (record-info-fields info))
+        (setf (gethash (reader-name name (field-name f)) *readers*)
+              (cons name (field-name f))))
+      (setf (gethash (vref-name name) *vref-accessors*) name)
+      info)))
+
+(defun record-fields (name)
+  "Field names of the value record type NAME."
+  (mapcar #'field-name (record-info-fields (find-record name))))
+
+;;; Flat places: a typed vref form, or a reader applied to a flat place.
+
+(defun resolve-flat-place (form)
+  "When FORM reads an element (or a nested record field of one) from a typed
+value vector, return the record type, the vector form, the index form and the
+field path."
+  (loop while (and (consp form) (eq (car form) 'the) (= (length form) 3))
+        do (setf form (third form)))
+  (when (and (consp form) (symbolp (car form)))
+    (let ((vector-type (gethash (car form) *vref-accessors*))
+          (reader (gethash (car form) *readers*)))
+      (cond ((and vector-type (= (length form) 3))
+             (values vector-type (second form) (third form) '()))
+            ((and reader (= (length form) 2))
+             (destructuring-bind (record . field) reader
+               (when (eq :record (field-kind (find-field record field)))
+                 (multiple-value-bind (top v i path) (resolve-flat-place (second form))
+                   (when top
+                     (values top v i (append path (list field))))))))))))
+
+(defun path-field (info path)
+  "The field descriptor at PATH below the record INFO."
+  (let ((field nil))
+    (dolist (step path field)
+      (setf field (find step (record-info-fields info) :key #'field-name)
+            info (and (eq :record (field-kind field))
+                      (find-record (field-type field)))))))
+
+(defun cell-form (info leaf v i)
+  (destructuring-bind (element-type . stride) (nth (leaf-column leaf) (record-info-columns info))
+    (declare (ignore element-type))
+    `(aref (,(column-name (record-info-name info) (leaf-column leaf)) ,v)
+           ,(cond ((= stride 1) i)
+                  ((zerop (leaf-offset leaf)) `(the fixnum (* ,i ,stride)))
+                  (t `(the fixnum (+ (the fixnum (* ,i ,stride)) ,(leaf-offset leaf))))))))
+
+(defun find-leaf (info path)
+  (find path (record-info-leaves info) :key #'leaf-path :test #'equal))
+
+(defun read-form (info path v i)
+  "Form that reads the value at PATH of element I of the flat vector V.
+V and I must be variables."
+  (flet ((build (record-name prefix)
+           `(,record-name
+             ,@(loop for f in (record-info-fields (find-record record-name))
+                     collect (read-form info (append prefix (list (field-name f))) v i)))))
+    (if (null path)
+        (build (record-info-name info) '())
+        (let ((field (path-field info path)))
+          (ecase (field-kind field)
+            (:leaf (let ((leaf (find-leaf info path)))
+                     `(the ,(leaf-type leaf) ,(cell-form info leaf v i))))
+            (:record (build (field-type field) path)))))))
+
+(defun write-form (info path v i value)
+  "Form that stores VALUE (a form, evaluated once) at PATH of element I of V."
+  (flet ((spread (record-name prefix)
+           (let ((g (gensym "VALUE")))
+             `(let ((,g ,value))
+                ,@(loop for f in (record-info-fields (find-record record-name))
+                        collect (write-form info (append prefix (list (field-name f))) v i
+                                            `(,(reader-name record-name (field-name f)) ,g)))
+                nil))))
+    (if (null path)
+        (spread (record-info-name info) '())
+        (let ((field (path-field info path)))
+          (ecase (field-kind field)
+            (:leaf `(setf ,(cell-form info (find-leaf info path) v i) ,value))
+            (:record (spread (field-type field) path)))))))

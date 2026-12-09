@@ -1,0 +1,27 @@
+(defsystem "value-protocol"
+  :version "0.1.0"
+  :description "Immutable value records with structural equality and flat vector storage for cl-stack"
+  :author "egao1980"
+  :license "MIT"
+  :depends-on ("bordeaux-threads" "trivial-garbage")
+  :serial t
+  :pathname "src"
+  :components ((:file "package")
+               (:file "conditions")
+               (:file "registry")
+               (:file "equality")
+               (:file "table")
+               (:file "vector")
+               (:file "record"))
+  :in-order-to ((test-op (test-op "value-protocol/tests"))))
+
+(defsystem "value-protocol/tests"
+  :depends-on ("value-protocol" "rove")
+  :pathname "tests"
+  :serial t
+  :components ((:file "package")
+               (:file "record-test")
+               (:file "vector-test"))
+  :perform (test-op (o c)
+             (unless (symbol-call :rove :run c)
+               (error "tests failed for ~A" (component-name c)))))

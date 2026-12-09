@@ -1,0 +1,272 @@
+(in-package #:value-protocol)
+
+(defgeneric value-record-p (object)
+  (:documentation "True when OBJECT is an instance of a value record type.")
+  (:method (object) (declare (ignore object)) nil))
+
+(defgeneric with (record &rest updates)
+  (:documentation "A record like RECORD with the given fields replaced:
+(with p :x 1d0). The typed function (POINT-WITH) is faster."))
+
+(defun parse-slot (slot)
+  "(name default type) from NAME or (NAME [DEFAULT] &key TYPE)."
+  (if (symbolp slot)
+      (list slot nil t)
+      (destructuring-bind (name &optional default &rest options) slot
+        (check-type name symbol)
+        (destructuring-bind (&key (type t)) options
+          (list name default type)))))
+
+(defun field-equal-form (field a b)
+  (ecase (field-kind field)
+    (:leaf `(eql ,a ,b))
+    (:record `(,(equal-name (field-type field)) ,a ,b))
+    (:boxed `(value= ,a ,b))))
+
+(defun field-hash-form (field value)
+  (ecase (field-kind field)
+    (:leaf `(sxhash ,value))
+    (:record `(,(hash-name (field-type field)) ,value))
+    (:boxed `(value-hash ,value))))
+
+(defun hash-form (info value-forms)
+  "Hash of a record of type INFO whose field values are VALUE-FORMS."
+  (let ((form (logand (sxhash (symbol-name (record-info-name info))) +hash-low-mask+)))
+    (loop for field in (record-info-fields info)
+          for value in value-forms
+          do (setf form `(hash-mix ,form ,(field-hash-form field value))))
+    form))
+
+(defun fused-read (record field form)
+  "Expansion of (RECORD-FIELD FORM) when FORM is a flat place, else NIL."
+  (declare (ignore record))
+  (multiple-value-bind (top v i path) (resolve-flat-place form)
+    (when top
+      (let ((info (find-record top)))
+        (when (record-info-flat info)
+          (let ((vv (gensym "V")) (ii (gensym "I")))
+            `(let ((,vv ,v) (,ii ,i))
+               (declare (type fixnum ,ii))
+               ,(read-form info (append path (list field)) vv ii))))))))
+
+(defun reader-setf-expansion (record field place env)
+  "SETF of a field replaces the record held in PLACE with an updated copy.
+On a flat place it writes the storage directly."
+  (let ((store (gensym "NEW")))
+    (multiple-value-bind (top v i path) (resolve-flat-place place)
+      (if (and top (record-info-flat (find-record top)))
+          (let ((info (find-record top))
+                (vv (gensym "V")) (ii (gensym "I"))
+                (full (append path (list field))))
+            (values (list vv ii) (list v i) (list store)
+                    `(progn ,(write-form info full vv ii store) ,store)
+                    (read-form info full vv ii)))
+          (multiple-value-bind (temps vals stores setter getter)
+              (get-setf-expansion place env)
+            (values temps vals (list store)
+                    `(let ((,(first stores)
+                             (,(with-name record) ,getter
+                              ,(intern (symbol-name field) :keyword) ,store)))
+                       ,setter
+                       ,store)
+                    `(,(reader-name record field) ,getter)))))))
+
+(defun vector-definitions (info)
+  (let* ((name (record-info-name info))
+         (flat (record-info-flat info))
+         (vector (vector-name name))
+         (vref (vref-name name))
+         (maker (sym name "MAKE-~A-VECTOR" name))
+         (raw-maker (sym name "%MAKE-~A-VECTOR" name))
+         (columns (if flat (record-info-columns info) '((t . 1))))
+         (column-names (loop for k from 0 below (length columns)
+                             collect (column-name name k)))
+         (slot-names (loop for k from 0 below (length columns)
+                           collect (sym name "C~D" k))))
+    `((defstruct (,vector (:include value-vector)
+                          (:conc-name ,(sym name "%~A-VECTOR-" name))
+                          (:constructor ,raw-maker (length ,@slot-names))
+                          (:copier nil))
+        ,@(loop for (element-type) in columns
+                for slot in slot-names
+                collect `(,slot (error "no storage")
+                                :type (simple-array ,element-type (*)) :read-only t)))
+      (declaim (inline ,vref (setf ,vref)))
+      (defun ,vref (vector index)
+        (declare (type ,vector vector) (type fixnum index))
+        ,(if flat
+             (read-form info '() 'vector 'index)
+             `(svref (,(first column-names) vector) index)))
+      (defun (setf ,vref) (record vector index)
+        (declare (type ,name record) (type ,vector vector) (type fixnum index))
+        ,(if flat
+             (write-form info '() 'vector 'index 'record)
+             `(setf (svref (,(first column-names) vector) index) record))
+        record)
+      (defun ,maker (length &key (initial-element (,(sym name "MAKE-~A" name))))
+        ,(format nil "A vector of LENGTH ~A records, each INITIAL-ELEMENT." name)
+        (check-type length (integer 0 ,(floor array-dimension-limit
+                                              (max 1 (reduce #'max columns :key #'cdr)))))
+        (check-type initial-element ,name)
+        (let ((vector (,raw-maker
+                       length
+                       ,@(loop for (element-type . stride) in columns
+                               collect `(make-array (* length ,stride)
+                                                    :element-type ',element-type)))))
+          (dotimes (i length vector)
+            (setf (,vref vector i) initial-element))))
+      (defmethod vref ((vector ,vector) index) (,vref vector index))
+      (defmethod (setf vref) (record (vector ,vector) index)
+        (setf (,vref vector index) record))
+      (defmethod make-value-vector ((record-name (eql ',name)) length
+                                    &key (initial-element nil initial-element-p))
+        (if initial-element-p
+            (,maker length :initial-element initial-element)
+            (,maker length)))
+      (defmethod flat-p ((vector ,vector)) ,flat))))
+
+(defmacro define-value-record (name-and-options &body slots)
+  "Define an immutable record type whose instances are values.
+
+  (define-value-record point
+    (x 0d0 :type double-float)
+    (y 0d0 :type double-float))
+
+  (define-value-record (token :intern t) (kind nil :type symbol) (text \"\"))
+
+Defines, for a record POINT with a field X:
+  POINT, MAKE-POINT   positional and keyword constructors
+  POINT-P, POINT-X    predicate and reader
+  POINT=, POINT-HASH  typed equality and hash (also VALUE=, VALUE-HASH)
+  POINT-WITH          updated copy (also WITH)
+  POINT-VECTOR, MAKE-POINT-VECTOR, POINT-VREF   flat vector type
+
+The identity of a record is unspecified: do not use EQ on records, unless the
+type is defined with :INTERN T. (SETF (POINT-X place) v) stores an updated copy
+in PLACE."
+  (destructuring-bind (name &key intern) (if (listp name-and-options)
+                                             name-and-options
+                                             (list name-and-options))
+    (check-type name symbol)
+    (let* ((documentation (when (stringp (first slots)) (pop slots)))
+           (spec (mapcar #'parse-slot slots))
+           (info (compute-record-info name spec intern))
+           (fields (record-info-fields info))
+           (field-names (mapcar #'field-name fields))
+           (readers (loop for f in field-names collect (reader-name name f)))
+           (slot-readers (loop for f in field-names collect (slot-reader-name name f)))
+           (keyword-maker (sym name "MAKE-~A" name))
+           (raw-maker (if intern (sym name "%~A" name) name))
+           (table (sym name "%~A-INTERNED" name))
+           (predicate (sym name "~A-P" name))
+           (equal (equal-name name))
+           (hash (hash-name name))
+           (with (with-name name)))
+      (when (null fields)
+        (error "Value record ~S needs at least one field." name))
+      (let ((*pending-record* info))
+       `(progn
+         (eval-when (:compile-toplevel :load-toplevel :execute)
+           (register-record ',name ',spec ',intern))
+         (declaim (inline ,raw-maker ,@readers ,equal ,with))
+         (defstruct (,name (:conc-name ,(sym name "%~A-" name))
+                           (:constructor ,raw-maker ,field-names)
+                           ,@(unless intern
+                               ;; no lambda list: #S needs a default constructor
+                               `((:constructor ,keyword-maker)))
+                           (:predicate ,predicate)
+                           (:copier nil))
+           ,@(when documentation (list documentation))
+           ,@(loop for f in fields
+                   collect `(,(field-name f) ,(field-default f)
+                             :type ,(field-type f) :read-only t)))
+         #+sbcl (declaim (sb-ext:freeze-type ,name))
+         ;; readers
+         ,@(loop for f in field-names
+                 for reader in readers
+                 for slot-reader in slot-readers
+                 append
+                 `((defun ,reader (record) (,slot-reader record))
+                   (define-compiler-macro ,reader (&whole form record)
+                     (or (fused-read ',name ',f record) form))
+                   (define-setf-expander ,reader (place &environment env)
+                     (reader-setf-expansion ',name ',f place env))))
+         ;; equality
+         (defun ,equal (a b)
+           (declare (type ,name a b))
+           (and ,@(loop for f in fields
+                        for slot-reader in slot-readers
+                        collect (field-equal-form f `(,slot-reader a) `(,slot-reader b)))))
+         (defun ,hash (record)
+           (declare (type ,name record))
+           ,(hash-form info (loop for slot-reader in slot-readers
+                                  collect `(,slot-reader record))))
+         (defmethod value= ((a ,name) (b ,name)) (,equal a b))
+         (defmethod value-hash ((record ,name)) (,hash record))
+         (defmethod value-record-p ((record ,name)) t)
+         ;; interning
+         ,@(when intern
+             `((defvar ,table (make-intern-table))
+               (setf (get ',name 'intern-table) ,table)
+               (defun ,name ,field-names
+                 (interning (,table ,(hash-form info field-names) candidate)
+                   (and ,@(loop for f in fields
+                                for slot-reader in slot-readers
+                                collect (field-equal-form f `(,slot-reader candidate)
+                                                          (field-name f))))
+                   (,raw-maker ,@field-names)))
+               (defun ,keyword-maker (&key ,@(loop for f in fields
+                                                   collect (list (field-name f) (field-default f))))
+                 (,name ,@field-names))
+               (defmethod print-object ((record ,name) stream)
+                 (let ((values (list ,@(loop for r in slot-readers collect `(,r record)))))
+                   (cond ((not *print-readably*)
+                          (print-unreadable-object (record stream :type t)
+                            (format stream "~{~S~^ ~}" values)))
+                         (*read-eval*
+                          (format stream "#.~S"
+                                  (cons ',name (mapcar (lambda (v) (list 'quote v)) values))))
+                         (t (error 'print-not-readable :object record)))))))
+         ;; update
+         (defun ,with (record &key ,@(loop for f in field-names
+                                           for slot-reader in slot-readers
+                                           collect `(,f (,slot-reader record))))
+           (declare (type ,name record))
+           (,name ,@field-names))
+         (defmethod with ((record ,name) &rest updates)
+           (apply #',with record updates))
+         (defmethod make-load-form ((record ,name) &optional environment)
+           (declare (ignore environment))
+           (list ',name ,@(loop for r in slot-readers
+                                collect `(list 'quote (,r record)))))
+         ;; flat vectors
+         ,@(vector-definitions info)
+         ',name)))))
+
+(defmacro with-value ((record-name &rest bindings) form &body body)
+  "Bind fields of the record FORM to variables.
+
+  (with-value (point x (py y)) p (+ x py))
+
+A binding is a field name, or (variable field). When FORM reads an element of
+a flat value vector, no record is built."
+  (let* ((info (find-record record-name))
+         (pairs (loop for b in bindings
+                      collect (if (consp b) b (list b b)))))
+    (dolist (pair pairs)
+      (unless (find (second pair) (record-info-fields info) :key #'field-name)
+        (error "~S is not a field of ~S." (second pair) record-name)))
+    (multiple-value-bind (top v i path) (resolve-flat-place form)
+      (if (and top (record-info-flat (find-record top)))
+          (let ((vv (gensym "V")) (ii (gensym "I")))
+            `(let ((,vv ,v) (,ii ,i))
+               (declare (type fixnum ,ii))
+               (let ,(loop for (var field) in pairs
+                           collect `(,var ,(read-form (find-record top)
+                                                      (append path (list field)) vv ii)))
+                 ,@body)))
+          (let ((g (gensym "RECORD")))
+            `(let ((,g ,form))
+               (let ,(loop for (var field) in pairs
+                           collect `(,var (,(slot-reader-name record-name field) ,g)))
+                 ,@body)))))))
