@@ -61,6 +61,29 @@ constant variable holding one, else NIL."
     (when object
       `(quote ,(funcall (slot-reader-name record field) object)))))
 
+(defun fused-vset (record form env)
+  "Expansion of a -VSET call whose arguments contain constructor calls, else NIL."
+  (let ((info (find-record record)))
+    (destructuring-bind (vector index &rest values) (cdr form)
+      (when (and (record-info-flat info)
+                 (= (length values) (length (record-info-fields info)))
+                 (loop for f in (record-info-fields info)
+                       for value in values
+                       thereis (and (eq :record (field-kind f))
+                                    (constructor-call-p value (field-type f) env))))
+        (let ((vv (gensym "V")) (ii (gensym "I"))
+              (bindings '()) (stores '()))
+          (loop for f in (record-info-fields info)
+                for value in values
+                do (multiple-value-bind (b s)
+                       (flatten-store info (list (field-name f)) value vv ii env)
+                     (setf bindings (append bindings b)
+                           stores (append stores s))))
+          `(let* ((,vv ,vector) (,ii ,index) ,@bindings)
+             (declare (type ,(vector-name record) ,vv) (type fixnum ,ii))
+             ,@stores
+             (values)))))))
+
 (defun reader-setf-expansion (record field place env)
   "SETF of a field replaces the record held in PLACE with an updated copy.
 On a flat place it writes the storage directly."
@@ -117,14 +140,19 @@ On a flat place it writes the storage directly."
              (write-form info '() 'vector 'index 'record)
              `(setf (svref (,(first column-names) vector) index) record))
         record)
-      (defun ,vset (vector index ,@field-names)
-        ,(format nil "Store the ~A with these field values at INDEX. Builds no record." name)
-        (declare (type ,vector vector) (type fixnum index))
+      (defun ,vset (%vector %index ,@field-names)
+        ,(format nil "Store the ~A with these field values at an index. Builds no record." name)
+        (declare (type ,vector %vector) (type fixnum %index)
+                 ,@(loop for f in (record-info-fields info)
+                         collect `(type ,(field-type f) ,(field-name f))))
         ,@(if flat
               (loop for f in field-names
-                    collect (write-form info (list f) 'vector 'index f))
-              `((setf (svref (,(first column-names) vector) index) (,name ,@field-names))))
+                    collect (write-form info (list f) '%vector '%index f))
+              `((setf (svref (,(first column-names) %vector) %index) (,name ,@field-names))))
         (values))
+      (define-compiler-macro ,vset (&whole form &rest arguments &environment env)
+        (or (and (>= (length arguments) 2) (fused-vset ',name form env))
+            form))
       (defun ,maker (length &key (initial-element (,(sym name "MAKE-~A" name))))
         ,(format nil "A vector of LENGTH ~A records, each INITIAL-ELEMENT." name)
         (check-type length (integer 0 ,(floor array-dimension-limit

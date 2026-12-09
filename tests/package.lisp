@@ -25,3 +25,10 @@
 (define-value-record (token :intern t)
   (kind :word :type symbol)
   (id 0 :type (unsigned-byte 32)))
+
+;; Field names that are also common variable names.
+(define-value-record slice
+  (vector 0 :type (unsigned-byte 16))
+  (index 0 :type (unsigned-byte 16))
+  (length 0 :type (unsigned-byte 16))
+  (record 0 :type (unsigned-byte 16)))
