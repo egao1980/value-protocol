@@ -1,7 +1,7 @@
 (defsystem "value-protocol"
   :version "0.1.0"
   :description "Immutable value records with structural equality and flat vector storage for cl-stack"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("bordeaux-threads" "trivial-garbage")
   :serial t
