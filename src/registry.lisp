@@ -42,6 +42,19 @@
 (defun find-field (record-name field-name)
   (find field-name (record-info-fields (find-record record-name)) :key #'field-name))
 
+(defun binding-pairs (info bindings)
+  "((variable field) ...) for the BINDINGS of WITH-VALUE and DO-VALUE-VECTOR.
+A field is named by its own symbol, or by a symbol with the same name from
+another package."
+  (loop for binding in bindings
+        for (variable given) = (if (consp binding) binding (list binding binding))
+        for fields = (record-info-fields info)
+        for field = (or (find given fields :key #'field-name)
+                        (find (string given) fields :key #'field-name :test #'string=))
+        do (unless field
+             (error "~S is not a field of ~S." given (record-info-name info)))
+        collect (list variable (field-name field))))
+
 (defun sym (like control &rest args)
   "A symbol in the package of LIKE."
   (intern (apply #'format nil control args) (symbol-package like)))

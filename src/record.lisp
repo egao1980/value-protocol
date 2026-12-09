@@ -300,14 +300,11 @@ in PLACE."
 
   (with-value (point x (py y)) p (+ x py))
 
-A binding is a field name, or (variable field). When FORM reads an element of
-a flat value vector, no record is built."
+A binding is a field name, or (variable field). A field name may come from
+another package. When FORM reads an element of a flat value vector, no record
+is built."
   (let* ((info (find-record record-name))
-         (pairs (loop for b in bindings
-                      collect (if (consp b) b (list b b)))))
-    (dolist (pair pairs)
-      (unless (find (second pair) (record-info-fields info) :key #'field-name)
-        (error "~S is not a field of ~S." (second pair) record-name)))
+         (pairs (binding-pairs info bindings)))
     (multiple-value-bind (top v i path) (resolve-flat-place form env)
       (if (and top (record-info-flat (find-record top)))
           (let ((vv (gensym "V")) (ii (gensym "I")))
@@ -331,17 +328,14 @@ a flat value vector, no record is built."
   (do-value-vector ((point x (py y)) v :index i)
     (incf x py))
 
-A binding is a field name, or (variable field). Each variable is a place: a
+A binding is a field name (from any package), or (variable field). Each variable is a place: a
 read reads the vector, SETF writes it, and no record is built. INDEX names a
 variable bound to the element index. START and END bound the range."
   (let* ((info (find-record record-name))
-         (pairs (loop for b in bindings collect (if (consp b) b (list b b))))
+         (pairs (binding-pairs info bindings))
          (vv (gensym "VECTOR"))
          (ee (gensym "END"))
          (ii (or index (gensym "INDEX"))))
-    (dolist (pair pairs)
-      (unless (find (second pair) (record-info-fields info) :key #'field-name)
-        (error "~S is not a field of ~S." (second pair) record-name)))
     `(let* ((,vv ,vector)
             (,ee (or ,end (value-vector-length ,vv))))
        (declare (type ,(vector-name record-name) ,vv) (type fixnum ,ee))
