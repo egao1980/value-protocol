@@ -123,6 +123,20 @@
       (setf vector (+ index length record)))
     (ok (= 9 (slice-vector (slice-vref v 1))))))
 
+(defpackage #:value-protocol/tests/other
+  (:use #:cl))
+
+(deftest field-names-from-another-package
+  ;; Callers outside the defining package name fields with their own symbols.
+  (let ((v (make-point-vector 2 :initial-element (point 1d0 2d0))))
+    (do-value-vector ((point value-protocol/tests/other::x (why :y)) v)
+      (incf value-protocol/tests/other::x why))
+    (ok (value= (point 3d0 2d0) (point-vref v 1)))
+    (ok (= 5d0 (with-value (point value-protocol/tests/other::x value-protocol/tests/other::y)
+                   (point-vref v 0)
+                 (+ value-protocol/tests/other::x value-protocol/tests/other::y))))
+    (ok (signals (macroexpand-1 '(with-value (point value-protocol/tests/other::z) p z)) 'error))))
+
 (deftest iteration
   (let ((v (make-point-vector 5)))
     (do-value-vector ((point x y) v :index i)
