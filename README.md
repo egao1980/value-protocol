@@ -4,7 +4,7 @@ Immutable value records for Common Lisp, with structural equality and flat vecto
 
 A value record is a small immutable struct that has no identity, like a number. Two records with the same fields are the same value. Because of that rule the library can store records flat in specialised arrays and copy them freely.
 
-**Status:** alpha, 0.2.0. Design and measurements: [value-record brief](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/value-record.md) · tracking issue [cl-stack#732](https://github.com/egao1980/cl-stack/issues/732).
+**Status:** alpha, 0.2.1. Design and measurements: [value-record brief](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/value-record.md) · tracking issue [cl-stack#732](https://github.com/egao1980/cl-stack/issues/732).
 
 ## Records
 
@@ -28,6 +28,7 @@ A value record is a small immutable struct that has no identity, like a number. 
 - Leaf fields compare with `eql`, so `0d0` and `-0d0` differ.
 - A field of any other type (a string, a list) compares with `eql` too.
 - Records print as `#S(POINT …)` and can be used as literals in compiled files.
+- A field read from a literal record or from a `defconstant` holding one is done at compile time.
 - No inheritance.
 
 `setf` on a field replaces the record held in the place with an updated copy:
