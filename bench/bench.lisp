@@ -25,7 +25,7 @@
 (defun fill-flat (v)
   (declare (type p3-vector v) (optimize speed))
   (dotimes (i (value-vector-length v) v)
-    (setf (p3-vref v i) (p3 (float i 1d0) 1d0 2d0))))
+    (p3-vset v i (float i 1d0) 1d0 2d0)))
 
 (defun sum-boxed (v)
   (declare (type simple-vector v) (optimize speed))
@@ -40,9 +40,8 @@
   (declare (type p3-vector v) (optimize speed))
   (let ((sum 0d0))
     (declare (type double-float sum))
-    (dotimes (i (value-vector-length v) sum)
-      (with-value (p3 x y z) (p3-vref v i)
-        (incf sum (+ x y z))))))
+    (do-value-vector ((p3 x y z) v :result sum)
+      (incf sum (+ x y z)))))
 
 (defun update-boxed (v)
   (declare (type simple-vector v) (optimize speed))
@@ -51,8 +50,8 @@
 
 (defun update-flat (v)
   (declare (type p3-vector v) (optimize speed))
-  (dotimes (i (value-vector-length v))
-    (incf (p3-y (p3-vref v i)) 1d0)))
+  (do-value-vector ((p3 y) v)
+    (incf y 1d0)))
 
 (defun run (&optional (n 2000000))
   (format t "~&~A ~A, ~:D records of three doubles, flat: ~A~%"

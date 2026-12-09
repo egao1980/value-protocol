@@ -1,9 +1,9 @@
 (defsystem "value-protocol"
-  :version "0.1.0"
+  :version "0.2.0"
   :description "Immutable value records with structural equality and flat vector storage for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ("bordeaux-threads" "trivial-garbage")
+  :depends-on ("bordeaux-threads" "trivial-garbage" (:feature :sbcl (:require "sb-cltl2")))
   :serial t
   :pathname "src"
   :components ((:file "package")

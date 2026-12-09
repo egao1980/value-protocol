@@ -7,6 +7,7 @@
    #:record-fields
    #:with
    #:with-value
+   #:do-value-vector
    #:clear-interned
    ;; equality
    #:value=
