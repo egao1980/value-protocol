@@ -218,8 +218,9 @@ field path. Macros and symbol macros in FORM are expanded to find out."
   "A cell of TYPE in COLUMN, for a loop that checked its range once: a read
 skips the bounds check, a write checks the bounds and the type. A macro: some
 compilers do not inline a function across files."
-  `(the ,type (locally (declare (optimize (safety 0)))
-                (aref ,column ,index))))
+  ;; THE inside: every write checked the type, so the read trusts it
+  `(locally (declare (optimize (safety 0)))
+     (the ,type (aref ,column ,index))))
 
 (define-setf-expander loop-cell (type column index)
   ;; TYPE is not a form, so DEFSETF would not do

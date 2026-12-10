@@ -142,10 +142,13 @@
 (deftest small-integers-take-whole-bytes
   ;; no sub-byte packing; signed and unsigned fields that fit share a column
   (let ((columns (value-protocol::record-info-columns (value-protocol::find-record 'note))))
-    (ok (equal (list (cons (upgraded-array-element-type '(signed-byte 8)) 4)
-                     (cons (upgraded-array-element-type '(unsigned-byte 8)) 1))
-               columns)
-        (format nil "~S" columns)))
+    (if (eq t (upgraded-array-element-type '(signed-byte 8)))
+        ;; no signed byte arrays here (ABCL): the record is stored boxed
+        (ok (and (null columns) (not (flat-p 'note))) "boxed fallback")
+        (ok (equal (list (cons (upgraded-array-element-type '(signed-byte 8)) 4)
+                         (cons (upgraded-array-element-type '(unsigned-byte 8)) 1))
+                   columns)
+            (format nil "~S" columns))))
   (let ((v (make-note-vector 3)))
     (ok (value= (note 0 0 4 64 0) (note-vref v 2)) "defaults")
     (note-vset v 1 6 -2 -128 200 1)
