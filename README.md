@@ -81,7 +81,7 @@ Every record type gets a vector type.
 - The generic `vref` and `make-value-vector` always work but build records.
 - An element wider than one word can be seen half-written by another thread. Lock around shared writes.
 
-Library benchmark on SBCL 2.6.11, 2M records of three doubles (`bench/RESULTS.md`): fill 3 ms against 23 ms, update one field of each 1 ms against 24 ms, full GC with the data live 8 ms against 44 ms, reads level.
+Benchmark report for SBCL, CCL, ECL and ABCL: [bench/RESULTS.md](bench/RESULTS.md). On SBCL, 2M records of three doubles: fill 2 ms against 27 ms, update one field of each 1 ms against 24 ms, full GC with the data live 7 ms against 36 ms, reads level. On ABCL flat storage is slower: use records there.
 
 ## Value tables
 
