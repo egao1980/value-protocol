@@ -74,6 +74,21 @@ another package."
        (subtypep type '(or number character))
        (not (eq t (upgraded-array-element-type type)))))
 
+(defun storage-type (type)
+  "The array element type a leaf of TYPE is stored in.
+An integer type takes whole bytes, and the signed type of its width when it
+fits, so small signed and unsigned fields of one record share a column."
+  (let ((upgraded (upgraded-array-element-type type)))
+    (or (and (subtypep type 'integer)
+             (loop for width in '(8 16 32 64)
+                   do (dolist (candidate `((signed-byte ,width) (unsigned-byte ,width)))
+                        (let ((stored (upgraded-array-element-type candidate)))
+                          ;; only where the implementation has that exact array
+                          (when (and (subtypep type candidate)
+                                     (subtypep stored candidate))
+                            (return-from storage-type stored))))))
+        upgraded)))
+
 (defun classify-type (type)
   (cond ((and (symbolp type) (find-record type nil)) :record)
         ((leaf-type-p type) :leaf)
@@ -87,7 +102,7 @@ another package."
         (:boxed (return :boxed))
         (:leaf (push (make-leaf :path (list (field-name f))
                                 :type (field-type f)
-                                :element-type (upgraded-array-element-type (field-type f)))
+                                :element-type (storage-type (field-type f)))
                      leaves))
         (:record
          (let ((inner (find-record (field-type f))))
@@ -192,13 +207,33 @@ field path. Macros and symbol macros in FORM are expanded to find out."
             info (and (eq :record (field-kind field))
                       (find-record (field-type field)))))))
 
+(defun cell-index (info leaf i)
+  "Form for the index of LEAF of element I within its column."
+  (let ((stride (cdr (nth (leaf-column leaf) (record-info-columns info)))))
+    (cond ((= stride 1) i)
+          ((zerop (leaf-offset leaf)) `(the fixnum (* ,i ,stride)))
+          (t `(the fixnum (+ (the fixnum (* ,i ,stride)) ,(leaf-offset leaf)))))))
+
+(defmacro loop-cell (type column index)
+  "A cell of TYPE in COLUMN, for a loop that checked its range once: a read
+skips the bounds check, a write checks the bounds and the type. A macro: some
+compilers do not inline a function across files."
+  `(the ,type (locally (declare (optimize (safety 0)))
+                (aref ,column ,index))))
+
+(define-setf-expander loop-cell (type column index)
+  ;; TYPE is not a form, so DEFSETF would not do
+  (let ((c (gensym "COLUMN")) (i (gensym "INDEX")) (v (gensym "VALUE")))
+    (values (list c i) (list column index) (list v)
+            `(progn
+               (unless (typep ,v ',type)
+                 (error 'type-error :datum ,v :expected-type ',type))
+               (setf (aref ,c ,i) ,v))
+            `(loop-cell ,type ,c ,i))))
+
 (defun cell-form (info leaf v i)
-  (destructuring-bind (element-type . stride) (nth (leaf-column leaf) (record-info-columns info))
-    (declare (ignore element-type))
-    `(aref (,(column-name (record-info-name info) (leaf-column leaf)) ,v)
-           ,(cond ((= stride 1) i)
-                  ((zerop (leaf-offset leaf)) `(the fixnum (* ,i ,stride)))
-                  (t `(the fixnum (+ (the fixnum (* ,i ,stride)) ,(leaf-offset leaf))))))))
+  `(aref (,(column-name (record-info-name info) (leaf-column leaf)) ,v)
+         ,(cell-index info leaf i)))
 
 (defun find-leaf (info path)
   (find path (record-info-leaves info) :key #'leaf-path :test #'equal))

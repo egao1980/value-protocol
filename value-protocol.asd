@@ -1,5 +1,5 @@
 (defsystem "value-protocol"
-  :version "0.2.3"
+  :version "0.2.4"
   :description "Immutable value records with structural equality and flat vector storage for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"

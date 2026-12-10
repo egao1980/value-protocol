@@ -330,22 +330,51 @@ is built."
 
 A binding is a field name (from any package), or (variable field). Each variable is a place: a
 read reads the vector, SETF writes it, and no record is built. INDEX names a
-variable bound to the element index. START and END bound the range."
+variable bound to the element index; assigning it does not change which
+element comes next. START and END bound the range, checked once: reads in the
+loop skip the bounds check."
   (let* ((info (find-record record-name))
          (pairs (binding-pairs info bindings))
          (vv (gensym "VECTOR"))
+         (ss (gensym "START"))
          (ee (gensym "END"))
-         (ii (or index (gensym "INDEX"))))
+         (ii (gensym "INDEX"))
+         (columns (and (record-info-flat info) (record-info-columns info)))
+         (column-variables (loop for nil in columns collect (gensym "COLUMN")))
+         (used '())
+         (places
+           (loop for (var field-name) in pairs
+                 for field = (find field-name (record-info-fields info) :key #'field-name)
+                 collect
+                 (if (and columns (eq :leaf (field-kind field)))
+                     ;; one column read, the column held in a variable
+                     (let* ((leaf (find-leaf info (list field-name)))
+                            (k (leaf-column leaf)))
+                       (pushnew k used)
+                       `(,var (loop-cell ,(leaf-type leaf)
+                                         ,(nth k column-variables)
+                                         ,(cell-index info leaf ii))))
+                     `(,var (,(reader-name record-name field-name)
+                             (,(vref-name record-name) ,vv ,ii)))))))
     `(let* ((,vv ,vector)
-            (,ee (or ,end (value-vector-length ,vv))))
-       (declare (type ,(vector-name record-name) ,vv) (type fixnum ,ee))
-       (assert (<= 0 ,start ,ee (value-vector-length ,vv)) ()
+            (,ss ,start)
+            (,ee (or ,end (value-vector-length ,vv)))
+            ,@(loop for k in (sort (copy-list used) #'<)
+                    collect `(,(nth k column-variables)
+                              (,(column-name record-name k) ,vv))))
+       (declare (type ,(vector-name record-name) ,vv) (type fixnum ,ss ,ee)
+                ,@(loop for k in used
+                        collect `(type (simple-array ,(car (nth k columns)) (*))
+                                       ,(nth k column-variables))))
+       ;; the one range check: reads in the loop are not checked again
+       (assert (<= 0 ,ss ,ee (value-vector-length ,vv)) ()
                "Range ~D..~D is outside a vector of ~D elements."
-               ,start ,ee (value-vector-length ,vv))
-       (do ((,ii ,start (1+ ,ii)))
+               ,ss ,ee (value-vector-length ,vv))
+       (do ((,ii ,ss (1+ ,ii)))
            ((>= ,ii ,ee) ,result)
          (declare (type fixnum ,ii))
-         (symbol-macrolet ,(loop for (var field) in pairs
-                                 collect `(,var (,(reader-name record-name field)
-                                                 (,(vref-name record-name) ,vv ,ii))))
-           ,@body)))))
+         ;; the body gets its own index variable: assigning it cannot move a read
+         (let (,@(and index `((,index ,ii))))
+           ,@(and index `((declare (type fixnum ,index) (ignorable ,index))))
+           (symbol-macrolet ,places
+             ,@body))))))

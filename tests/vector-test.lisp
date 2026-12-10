@@ -137,6 +137,37 @@
                  (+ value-protocol/tests/other::x value-protocol/tests/other::y))))
     (ok (signals (macroexpand-1 '(with-value (point value-protocol/tests/other::z) p z)) 'error))))
 
+;;; Layout and loop safety ---------------------------------------------------
+
+(deftest small-integers-take-whole-bytes
+  ;; no sub-byte packing; signed and unsigned fields that fit share a column
+  (let ((columns (value-protocol::record-info-columns (value-protocol::find-record 'note))))
+    (ok (equal (list (cons (upgraded-array-element-type '(signed-byte 8)) 4)
+                     (cons (upgraded-array-element-type '(unsigned-byte 8)) 1))
+               columns)
+        (format nil "~S" columns)))
+  (let ((v (make-note-vector 3)))
+    (ok (value= (note 0 0 4 64 0) (note-vref v 2)) "defaults")
+    (note-vset v 1 6 -2 -128 200 1)
+    (ok (value= (note 6 -2 -128 200 1) (note-vref v 1)) "every edge value round-trips")
+    (ok (value= (note 0 0 4 64 0) (note-vref v 0)) "and the neighbours are untouched")
+    (ok (value= (note 0 0 4 64 0) (note-vref v 2)))
+    #-abcl
+    (ok (signals (do-value-vector ((note letter) v) (setf letter (eval 7))) 'type-error)
+        "a write through the loop is still checked")))
+
+(deftest the-loop-index-cannot-move-a-read
+  ;; reads in the loop are not bounds-checked, so the body's index is a copy
+  (let ((v (make-point-vector 4)) (seen '()))
+    (dotimes (i 4) (point-vset v i (float i 1d0) 0d0))
+    (do-value-vector ((point x) v :index i)
+      (push x seen)
+      (setf i 1000000))
+    (ok (equal '(3d0 2d0 1d0 0d0) seen))
+    (ok (signals (do-value-vector ((point x) v :start -1) x) 'error))
+    (ok (signals (do-value-vector ((point x) v :start 3 :end 2) x) 'error))
+    (ok (signals (do-value-vector ((point x) v :end 5) x) 'error))))
+
 (deftest iteration
   (let ((v (make-point-vector 5)))
     (do-value-vector ((point x y) v :index i)
