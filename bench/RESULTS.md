@@ -1,6 +1,6 @@
 # Benchmark report
 
-2026-12-10, value-protocol 0.2.4, Apple Silicon Mac (darwin/arm64).
+2026-12-10, value-protocol 0.2.4 (the music-theory section: 0.2.5), Apple Silicon Mac (darwin/arm64).
 
 A `simple-vector` of records against a flat value vector, 2,000,000 records, two shapes:
 
@@ -38,7 +38,7 @@ What it shows:
 - **SBCL and CCL**: fills and updates are 9 to 50 times faster and allocate nothing (92 MB a pass with records). A full GC with the data live is 5 to 8 times faster.
 - **Reads** are 10 to 50% faster flat when the records sit in allocation order, which is their best case. Against the same records in random order, as in a long-lived collection, flat is 4 to 14 times faster.
 - **ECL**: reads of bytes, updates and GC gain; fills do not, and doubles are level. Doubles are boxed on every read and write there.
-- **ABCL**: it has no specialised array for doubles, so `p3` falls back to boxed storage (`flat-p` is NIL) and gains nothing. Byte reads in a loop are fast; fills through `-vset` are slow ([#11](https://github.com/egao1980/value-protocol/issues/11)).
+- **ABCL**: it has no specialised array for doubles, so `p3` falls back to boxed storage (`flat-p` is NIL) and gains nothing. It has no signed integer arrays either, so a record with a signed field is boxed too. Byte reads in a loop are fast; fills through `-vset` are slow ([#11](https://github.com/egao1980/value-protocol/issues/11)).
 - An update of a record vector builds a new record for each element. That is where the time and the minor-GC cost go.
 
 ## Read speed, 0.2.3 to 0.2.4
@@ -183,26 +183,28 @@ full GC with the data live              899.0      839.0 ms
 
 ## A real type: music-theory pitches
 
-music-theory 0.7.0 keeps `spelled-pitch` (letter, alteration, octave) as a value record, three bytes flat. 1,000,000 pitches on SBCL 2.6.11. The records column is also what 0.6.0 did.
+music-theory 0.7.1 keeps `spelled-pitch` (letter, alteration, octave) as a value record, three bytes flat. 1,000,000 pitches on SBCL 2.6.11, value-protocol 0.2.5. The records column is also what music-theory 0.6.0 did.
 
 ```
                                             records       flat
-fill                                           11.0        2.1 ms
+fill                                           18.9        1.4 ms
 fill, allocated                                45.8        0.0 MB
-sum of MIDI numbers, fields, 10 passes          9.2       14.4 ms
-the same through pitch-midi, 10 passes         63.2       85.6 ms
+sum of MIDI numbers, fields, 10 passes          9.6        9.6 ms
+the same through pitch-midi, 10 passes         63.6       82.0 ms
 through pitch-midi, allocated, 1 pass           0.0       45.8 MB
-octave up, then down                           17.7        1.1 ms
+octave up, then down                           16.4        1.0 ms
 octave up, then down, allocated                91.6        0.0 MB
-transpose-pitch M2 up, then down               82.1       69.7 ms
+transpose-pitch M2 up, then down               81.7       69.8 ms
 transpose-pitch, allocated                     91.5      183.1 MB
-full GC with the data live                     22.9        7.5 ms
+full GC with the data live                     20.0        7.1 ms
 ```
 
-- Fill is 5 times faster, an octave shift 16 times, a full GC 3 times. No allocation in either.
-- Reading fields is about 50% slower flat (three byte arrays against one object).
-- Passing an element to a library function (`pitch-midi`, `transpose-pitch`) builds a record for the call: 46 MB a pass, and no gain in time (`pitch-midi` is a third slower). SBCL does not remove that allocation.
-- Storage: 3 MB flat against 54 MB (46 MB of records plus the 8 MB vector).
+- Fill is 13 times faster, an octave shift 16 times, a full GC 3 times. No allocation in either.
+- Reading fields is level with records in allocation order, their best case.
+- Passing an element to `pitch-midi` or `transpose-pitch` builds a record for the call: no gain there.
+- Storage: 3 MB flat against 54 MB.
+- On ABCL pitches are stored boxed: it has no signed byte arrays.
+- Field reads were 14.3 ms flat on value-protocol 0.2.3 and 10.7 ms on 0.2.4. 0.2.5 stops re-checking the field type on loop reads, since every write checked it.
 
 Code: `bench/bench.lisp` in [music-theory](https://github.com/egao1980/music-theory).
 
