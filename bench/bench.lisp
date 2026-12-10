@@ -35,6 +35,12 @@
           (when (or (null best) (< elapsed best)) (setf best elapsed)))))
     best))
 
+(defun shuffle (vector)
+  (let ((state (make-random-state nil)))
+    (loop for i from (1- (length vector)) downto 1
+          do (rotatef (svref vector i) (svref vector (random (1+ i) state))))
+    vector))
+
 (defun megabytes (function)
   "MB allocated by one call, or NIL where the implementation cannot say."
   (let ((before (bytes-consed)))
@@ -139,6 +145,12 @@
          (ms (lambda () (dotimes (k 10) (funcall sum-records records))))
          (ms (lambda () (dotimes (k 10) (funcall sum-flat flat)))))
     (assert (= (funcall sum-records records) (funcall sum-flat flat)))
+    ;; records in allocation order are the best case: the same records in a
+    ;; random order are what a long-lived collection looks like
+    (let ((shuffled (shuffle (copy-seq records))))
+      (row "the same, records in random order"
+           (ms (lambda () (dotimes (k 10) (funcall sum-records shuffled))))
+           nil))
     (row "update one field of each"
          (ms (lambda () (funcall update-records records)))
          (ms (lambda () (funcall update-flat flat))))

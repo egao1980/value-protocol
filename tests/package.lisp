@@ -32,3 +32,11 @@
   (index 0 :type (unsigned-byte 16))
   (length 0 :type (unsigned-byte 16))
   (record 0 :type (unsigned-byte 16)))
+
+;; Small integers of both signs, and a wider unsigned field.
+(define-value-record note
+  (letter 0 :type (integer 0 6))
+  (alter 0 :type (integer -2 2))
+  (octave 4 :type (signed-byte 8))
+  (velocity 64 :type (integer 0 200))
+  (on 0 :type bit))

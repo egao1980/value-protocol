@@ -4,7 +4,7 @@ Immutable value records for Common Lisp, with structural equality and flat vecto
 
 A value record is a small immutable struct that has no identity, like a number. Two records with the same fields are the same value. Because of that rule the library can store records flat in specialised arrays and copy them freely.
 
-**Status:** alpha, 0.2.3. Design and measurements: [value-record brief](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/value-record.md) · tracking issue [cl-stack#732](https://github.com/egao1980/cl-stack/issues/732).
+**Status:** alpha, 0.2.4. Design and measurements: [value-record brief](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/value-record.md) · tracking issue [cl-stack#732](https://github.com/egao1980/cl-stack/issues/732).
 
 ## Records
 
@@ -81,7 +81,7 @@ Every record type gets a vector type.
 - The generic `vref` and `make-value-vector` always work but build records.
 - An element wider than one word can be seen half-written by another thread. Lock around shared writes.
 
-Benchmark report for SBCL, CCL, ECL and ABCL: [bench/RESULTS.md](bench/RESULTS.md). On SBCL, 2M records of three doubles: fill 2 ms against 27 ms, update one field of each 1 ms against 24 ms, full GC with the data live 7 ms against 36 ms, reads level. On ABCL flat storage is slower: use records there.
+Benchmark report for SBCL, CCL, ECL and ABCL: [bench/RESULTS.md](bench/RESULTS.md). On SBCL, 2M records of three doubles: fill 2 ms against 24 ms, update one field of each 1 ms against 23 ms, full GC with the data live 7 ms against 42 ms, reads 13 ms against 16 ms (176 ms when the records are in random order).
 
 ## Value tables
 
