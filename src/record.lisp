@@ -71,17 +71,21 @@ constant variable holding one, else NIL."
                        for value in values
                        thereis (and (eq :record (field-kind f))
                                     (constructor-call-p value (field-type f) env))))
-        (let ((vv (gensym "V")) (ii (gensym "I"))
-              (bindings '()) (stores '()))
-          (loop for f in (record-info-fields info)
-                for value in values
-                do (multiple-value-bind (b s)
-                       (flatten-store info (list (field-name f)) value vv ii env)
-                     (setf bindings (append bindings b)
-                           stores (append stores s))))
+        (let* ((vv (gensym "V")) (ii (gensym "I"))
+               (bindings '())
+               (stores
+                 (with-column-variables (info vv)
+                   (let ((stores '()))
+                     (loop for f in (record-info-fields info)
+                           for value in values
+                           do (multiple-value-bind (b s)
+                                  (flatten-store info (list (field-name f)) value vv ii env)
+                                (setf bindings (append bindings b)
+                                      stores (append stores s))))
+                     `(progn ,@stores)))))
           `(let* ((,vv ,vector) (,ii ,index) ,@bindings)
              (declare (type ,(vector-name record) ,vv) (type fixnum ,ii))
-             ,@stores
+             ,stores
              (values)))))))
 
 (defun reader-setf-expansion (record field place env)
@@ -132,12 +136,13 @@ On a flat place it writes the storage directly."
       (defun ,vref (vector index)
         (declare (type ,vector vector) (type fixnum index))
         ,(if flat
-             (read-form info '() 'vector 'index)
+             (with-column-variables (info 'vector) (read-form info '() 'vector 'index))
              `(svref (,(first column-names) vector) index)))
       (defun (setf ,vref) (record vector index)
         (declare (type ,name record) (type ,vector vector) (type fixnum index))
         ,(if flat
-             (write-form info '() 'vector 'index 'record)
+             (with-column-variables (info 'vector)
+               (write-form info '() 'vector 'index 'record))
              `(setf (svref (,(first column-names) vector) index) record))
         record)
       (defun ,vset (%vector %index ,@field-names)
@@ -146,8 +151,9 @@ On a flat place it writes the storage directly."
                  ,@(loop for f in (record-info-fields info)
                          collect `(type ,(field-type f) ,(field-name f))))
         ,@(if flat
-              (loop for f in field-names
-                    collect (write-form info (list f) '%vector '%index f))
+              (list (with-column-variables (info '%vector)
+                      `(progn ,@(loop for f in field-names
+                                      collect (write-form info (list f) '%vector '%index f)))))
               `((setf (svref (,(first column-names) %vector) %index) (,name ,@field-names))))
         (values))
       (define-compiler-macro ,vset (&whole form &rest arguments &environment env)
@@ -339,23 +345,32 @@ loop skip the bounds check."
          (ss (gensym "START"))
          (ee (gensym "END"))
          (ii (gensym "INDEX"))
-         (columns (and (record-info-flat info) (record-info-columns info)))
+         (columns (if (record-info-flat info)
+                      (record-info-columns info)
+                      ;; boxed: one simple-vector of records
+                      '((t . 1))))
          (column-variables (loop for nil in columns collect (gensym "COLUMN")))
          (used '())
          (places
            (loop for (var field-name) in pairs
                  for field = (find field-name (record-info-fields info) :key #'field-name)
                  collect
-                 (if (and columns (eq :leaf (field-kind field)))
-                     ;; one column read, the column held in a variable
-                     (let* ((leaf (find-leaf info (list field-name)))
-                            (k (leaf-column leaf)))
-                       (pushnew k used)
-                       `(,var (loop-cell ,(leaf-type leaf)
-                                         ,(nth k column-variables)
-                                         ,(cell-index info leaf ii))))
-                     `(,var (,(reader-name record-name field-name)
-                             (,(vref-name record-name) ,vv ,ii)))))))
+                 (cond ((not (record-info-flat info))
+                        ;; the record read from the column held in a variable
+                        (pushnew 0 used)
+                        `(,var (,(reader-name record-name field-name)
+                                (svref ,(first column-variables) ,ii))))
+                       ((eq :leaf (field-kind field))
+                        ;; one column read, the column held in a variable
+                        (let* ((leaf (find-leaf info (list field-name)))
+                               (k (leaf-column leaf)))
+                          (pushnew k used)
+                          `(,var (loop-cell ,(leaf-type leaf)
+                                            ,(nth k column-variables)
+                                            ,(cell-index info leaf ii)))))
+                       (t
+                        `(,var (,(reader-name record-name field-name)
+                                (,(vref-name record-name) ,vv ,ii))))))))
     `(let* ((,vv ,vector)
             (,ss ,start)
             (,ee (or ,end (value-vector-length ,vv)))

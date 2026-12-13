@@ -40,3 +40,9 @@
   (octave 4 :type (signed-byte 8))
   (velocity 64 :type (integer 0 200))
   (on 0 :type bit))
+
+;; Unsigned fields only: flat on every Lisp, ABCL included.
+(define-value-record swatch
+  (level 0 :type (integer 0 6))
+  (red 0 :type (unsigned-byte 8))
+  (mark 0 :type bit))

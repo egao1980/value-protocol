@@ -196,6 +196,33 @@
         (setf label (format nil "n~D" i)))
       (ok (string= "n1" (named-label (named-vref v 1)))))))
 
+(deftest loop-writes-check-the-field-type
+  (let ((v (make-swatch-vector 2)))
+    (ok (flat-p v))
+    (do-value-vector ((swatch level red mark) v :index i)
+      (setf level 6 red (+ 254 i) mark 1))
+    (ok (value= (swatch 6 255 1) (swatch-vref v 1)) "edge values")
+    (dolist (bad (list (list 'level 7) (list 'level -1) (list 'red 256)
+                       (list 'red 1.0) (list 'mark 2)))
+      (destructuring-bind (field value) bad
+        (ok (signals (ecase field
+                       (level (do-value-vector ((swatch level) v) (setf level (eval value))))
+                       (red (do-value-vector ((swatch red) v) (setf red (eval value))))
+                       (mark (do-value-vector ((swatch mark) v) (setf mark (eval value)))))
+                     'type-error)
+            (format nil "~(~A~) ~S" field value))))
+    (ok (value= (swatch 6 254 1) (swatch-vref v 0)) "nothing stored")))
+
+(deftest boxed-loop-reads-its-own-writes
+  (let ((v (make-named-vector 3))
+        (seen '()))
+    (ok (not (flat-p v)))
+    (do-value-vector ((named label) v :index i)
+      (setf label (format nil "n~D" i))
+      (push label seen))
+    (ok (equal '("n2" "n1" "n0") seen))
+    (ok (string= "n2" (named-label (named-vref v 2))))))
+
 (defmacro element (v i) `(point-vref ,v ,i))
 
 (deftest fusion-sees-through-macros

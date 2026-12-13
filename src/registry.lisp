@@ -207,12 +207,49 @@ field path. Macros and symbol macros in FORM are expanded to find out."
             info (and (eq :record (field-kind field))
                       (find-record (field-type field)))))))
 
+(defmacro index-fixnum (form)
+  "FORM, an index computed from a fixnum index and a stride, declared a fixnum.
+ABCL checks a safe (THE FIXNUM ...) with a slow generic type test, about 30 ns
+a cell, and its arithmetic on fixnums needs no declaration, so there FORM is
+left as it is. The AREF that takes the index checks it in every case."
+  #+abcl form
+  #-abcl `(the fixnum ,form))
+
 (defun cell-index (info leaf i)
   "Form for the index of LEAF of element I within its column."
   (let ((stride (cdr (nth (leaf-column leaf) (record-info-columns info)))))
     (cond ((= stride 1) i)
-          ((zerop (leaf-offset leaf)) `(the fixnum (* ,i ,stride)))
-          (t `(the fixnum (+ (the fixnum (* ,i ,stride)) ,(leaf-offset leaf)))))))
+          ((zerop (leaf-offset leaf)) `(index-fixnum (* ,i ,stride)))
+          (t `(index-fixnum (+ (index-fixnum (* ,i ,stride)) ,(leaf-offset leaf)))))))
+
+(defun integer-bounds (type)
+  "Lower and upper bound of the integer TYPE when it is written as a range
+(UNSIGNED-BYTE n, SIGNED-BYTE n, INTEGER lo hi, MOD n, BIT) within fixnums,
+else NIL."
+  (multiple-value-bind (low high)
+      (cond ((eq type 'bit) (values 0 1))
+            ((atom type) nil)
+            ((and (eq (first type) 'unsigned-byte) (integerp (second type)))
+             (values 0 (1- (expt 2 (second type)))))
+            ((and (eq (first type) 'signed-byte) (integerp (second type)))
+             (values (- (expt 2 (1- (second type)))) (1- (expt 2 (1- (second type))))))
+            ((and (eq (first type) 'mod) (integerp (second type)))
+             (values 0 (1- (second type))))
+            ((and (eq (first type) 'integer) (integerp (second type)) (integerp (third type)))
+             (values (second type) (third type))))
+    (and low
+         (typep low 'fixnum) (typep high 'fixnum)
+         (values low high))))
+
+(defun type-test-form (type value)
+  "Form true when VALUE (a variable) is of TYPE. A fixnum range is tested with
+comparisons: ABCL runs TYPEP of a compound type through its generic type test,
+about 80 ns a call."
+  (multiple-value-bind (low high) (integer-bounds type)
+    (if low
+        ;; no THE FIXNUM: on ABCL that is the slow test again
+        `(and (typep ,value 'fixnum) (<= ,low ,value ,high))
+        `(typep ,value ',type))))
 
 (defmacro loop-cell (type column index)
   "A cell of TYPE in COLUMN, for a loop that checked its range once: a read
@@ -227,14 +264,43 @@ compilers do not inline a function across files."
   (let ((c (gensym "COLUMN")) (i (gensym "INDEX")) (v (gensym "VALUE")))
     (values (list c i) (list column index) (list v)
             `(progn
-               (unless (typep ,v ',type)
+               (unless ,(type-test-form type v)
                  (error 'type-error :datum ,v :expected-type ',type))
                (setf (aref ,c ,i) ,v))
             `(loop-cell ,type ,c ,i))))
 
+(defvar *column-variables* nil
+  "(vector-variable . ((column . variable) ...)) while WITH-COLUMN-VARIABLES
+builds a form: cells of that vector are read from the variables.")
+
 (defun cell-form (info leaf v i)
-  `(aref (,(column-name (record-info-name info) (leaf-column leaf)) ,v)
-         ,(cell-index info leaf i)))
+  (let* ((k (leaf-column leaf))
+         (variable (and (eq v (car *column-variables*))
+                        (cdr (assoc k (cdr *column-variables*))))))
+    `(aref ,(or variable `(,(column-name (record-info-name info) k) ,v))
+           ,(cell-index info leaf i))))
+
+(defun call-with-column-variables (info v function)
+  "A form that binds each column of the flat vector V (a variable) once, then
+runs the form FUNCTION returns, whose cells of V read those variables. ABCL
+calls the structure accessor of a column each time: a record store of four
+bytes ran three to four times slower. The variables are not declared: the
+slot type already says it, and ECL checks a declared array type at the binding
+(a store of four bytes ran 1.5 times slower)."
+  (let* ((columns (record-info-columns info))
+         (variables (loop for nil in columns collect (gensym "COLUMN"))))
+    `(let ,(loop for k from 0
+                 for variable in variables
+                 collect `(,variable (,(column-name (record-info-name info) k) ,v)))
+       (declare (ignorable ,@variables))
+       ,(let ((*column-variables*
+                (cons v (loop for k from 0 for variable in variables
+                              collect (cons k variable)))))
+          (funcall function)))))
+
+(defmacro with-column-variables ((info v) &body body)
+  "See CALL-WITH-COLUMN-VARIABLES. BODY returns a form."
+  `(call-with-column-variables ,info ,v (lambda () ,@body)))
 
 (defun find-leaf (info path)
   (find path (record-info-leaves info) :key #'leaf-path :test #'equal))
