@@ -22,8 +22,8 @@ Speed-up of flat over records (records time / flat time; below 1 means flat is s
 |---|---|---|---|---|
 | fill, p3 | 13x | 25x | 0.9x | 0.2x |
 | fill, rgba | 9x | 13x | 0.6x | 0.03x |
-| read every field, p3 | 1.2x | 1.1x | 0.9x | 0.7x |
-| read every field, rgba | 1.5x | 1.2x | 1.4x | 61x |
+| read every field ×10, p3 | 1.2x | 1.1x | 0.9x | 0.7x |
+| read every field ×10, rgba | 1.5x | 1.2x | 1.4x | 61x |
 | read, records in random order, p3 | 13x | 5x | 3.4x | 1.1x |
 | read, records in random order, rgba | 14x | 4x | 4x | 148x |
 | update one field, p3 | 20x | 45x | 2.9x | 0.8x |
@@ -38,8 +38,32 @@ What it shows:
 - **SBCL and CCL**: fills and updates are 9 to 50 times faster and allocate nothing (92 MB a pass with records). A full GC with the data live is 5 to 8 times faster.
 - **Reads** are 10 to 50% faster flat when the records sit in allocation order, which is their best case. Against the same records in random order, as in a long-lived collection, flat is 4 to 14 times faster.
 - **ECL**: reads of bytes, updates and GC gain; fills do not, and doubles are level. Doubles are boxed on every read and write there.
-- **ABCL**: it has no specialised array for doubles, so `p3` falls back to boxed storage (`flat-p` is NIL) and gains nothing. It has no signed integer arrays either, so a record with a signed field is boxed too. Byte reads in a loop are fast; fills through `-vset` are slow ([#11](https://github.com/egao1980/value-protocol/issues/11)).
+- **ABCL**: it has no specialised array for doubles, so `p3` falls back to boxed storage (`flat-p` is NIL) and gains nothing. It has no signed integer arrays either, so a record with a signed field is boxed too. Since 0.2.6 byte vectors beat records on every row but fill (see below, [#11](https://github.com/egao1980/value-protocol/issues/11)).
 - An update of a record vector builds a new record for each element. That is where the time and the minor-GC cost go.
+
+## ABCL, 0.2.5 to 0.2.6
+
+[#11](https://github.com/egao1980/value-protocol/issues/11). 2,000,000 records, ms, flat column only (records in brackets), `bench/run.sh`, each Lisp in a fresh process after a compile run.
+
+| | ABCL 0.2.5 | ABCL 0.2.6 | SBCL 0.2.5 / 0.2.6 | CCL 0.2.5 / 0.2.6 | ECL 0.2.5 / 0.2.6 |
+|---|---|---|---|---|---|
+| fill, rgba | 470 (37) | 44 (17) | 1.9 / 1.9 | 15.6 / 11.2 | 74 / 40 |
+| update one field, rgba | 276 (360) | 1 (334) | 0.7 / 0.7 | 3.8 / 3.5 | 38 / 38 |
+| read every field ×10, rgba | 96 (1448) | 90 (1230) | 10.4 / 10.9 | 65 / 67 | 483 / 482 |
+| fill, p3 | 82 (18) | 95 (17) | 2.0 / 1.9 | 12.2 / 11.2 | 86 / 64 |
+| update one field, p3 | 1288 (599) | 599 (520) | 1.0 / 1.1 | 30 / 29 | 71 / 72 |
+| read every field ×10, p3 | 3536 (2321) | 2283 (2291) | 13.3 / 13.2 | 691 / 717 | 1367 / 1392 |
+
+ABCL `p3` is boxed (no double arrays), so its flat column is a vector of records. ABCL times vary by about 30% from run to run; a run that also compiles the code is several times slower.
+
+What changed:
+
+- **`(the fixnum …)` on the cell index.** ABCL compiles a safe `the fixnum` to a slow type test, about 30 ns a cell (and does not signal). The index arithmetic is left undeclared on ABCL; the `aref` still checks the bounds.
+- **One column read per store.** `-vset`, `-vref` and `(setf -vref)` read each column of the vector once into a variable. ABCL called the structure accessor for every field. The variables are not declared: ECL checks a declared array type at each binding, and fills there got faster too.
+- **Range checks on loop writes.** A write in `do-value-vector` tested `(typep v '(unsigned-byte 8))`, which ABCL runs through its generic type test (about 80 ns). Integer ranges are now tested with two comparisons.
+- **Boxed vectors in `do-value-vector`** read the column once per loop, then one `svref` per element: ABCL `p3` reads and updates are now level with records.
+
+The CCL `p3` read row is slower than 0.2.4 (78 ms); that came with 0.2.5 and is [#16](https://github.com/egao1980/value-protocol/issues/16).
 
 ## Read speed, 0.2.3 to 0.2.4
 
