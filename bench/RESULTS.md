@@ -41,6 +41,22 @@ What it shows:
 - **ABCL**: it has no specialised array for doubles, so `p3` falls back to boxed storage (`flat-p` is NIL) and gains nothing. It has no signed integer arrays either, so a record with a signed field is boxed too. Since 0.2.6 byte vectors beat records on every row but fill (see below, [#11](https://github.com/egao1980/value-protocol/issues/11)).
 - An update of a record vector builds a new record for each element. That is where the time and the minor-GC cost go.
 
+## CCL 1.14 on Apple Silicon, 0.2.7
+
+In [#16](https://github.com/egao1980/value-protocol/issues/16), moving the
+type declaration inside `locally` slowed reads from flat double columns.
+Placing `the` around `locally` on CCL restores the earlier performance.
+Writes still check the field type and index.
+
+The table shows milliseconds for ten passes over two million records.
+Each column comes from a separate `bench/run.sh ccl` run on the same
+machine. Other builds were running, so small differences are noise.
+
+| Flat vector | 0.2.6 | 0.2.7 run 1 | 0.2.7 run 2 |
+|---|---:|---:|---:|
+| Three doubles | 1284.6 | 79.8 | 94.2 |
+| Four bytes | 80.9 | 55.8 | 60.1 |
+
 ## ABCL, 0.2.5 to 0.2.6
 
 [#11](https://github.com/egao1980/value-protocol/issues/11). 2,000,000 records, ms, flat column only (records in brackets), `bench/run.sh`, each Lisp in a fresh process after a compile run.
