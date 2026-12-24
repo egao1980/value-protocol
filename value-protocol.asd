@@ -16,7 +16,7 @@
   :in-order-to ((test-op (test-op "value-protocol/tests"))))
 
 (defsystem "value-protocol/tests"
-  :depends-on ("value-protocol" "rove")
+  :depends-on ("value-protocol" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
