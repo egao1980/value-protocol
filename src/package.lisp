@@ -34,4 +34,5 @@
    #:record-redefinition
    #:record-redefinition-name
    #:record-redefinition-old-slots
-   #:record-redefinition-new-slots))
+   #:record-redefinition-new-slots
+   #:define-checked-struct))

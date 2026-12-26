@@ -4,7 +4,7 @@ Immutable value records for Common Lisp, with structural equality and flat vecto
 
 A value record is a small immutable struct that has no identity, like a number. Two records with the same fields are the same value. Because of that rule the library can store records flat in specialised arrays and copy them freely.
 
-**Status:** alpha, 0.2.7. Design and measurements: [value-record brief](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/value-record.md) · tracking issue [cl-stack#732](https://github.com/egao1980/cl-stack/issues/732).
+**Status:** alpha, 0.3.0. Design and measurements: [value-record brief](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/value-record.md) · tracking issue [cl-stack#732](https://github.com/egao1980/cl-stack/issues/732).
 
 ## Records
 
@@ -38,6 +38,22 @@ A value record is a small immutable struct that has no identity, like a number. 
   (setf (point-x p) 9d0)
   (list p q))                   ; → (#S(POINT :X 9d0 :Y 2d0) #S(POINT :X 1d0 :Y 2d0))
 ```
+
+## Checked structures
+
+`define-checked-struct` is `defstruct` with that same guarantee, for a structure that is no value record (identity, lists, inheritance, its own constructors):
+
+```lisp
+(define-checked-struct (tempo (:constructor make-tempo))
+  (bpm 120 :type (real (0)) :read-only t)
+  (beat-unit 1/4 :type rational :read-only t))
+
+(make-tempo :bpm 0)             ; TYPE-ERROR, also where DEFSTRUCT would store it
+```
+
+- Takes what `defstruct` takes, except a `(:type …)` representation. On SBCL, CCL and ECL it expands to a plain `defstruct`.
+- Every constructor checks. Slots of an included structure are checked when that one is a checked structure too.
+- `(setf accessor)` and `#S(…)` check only as far as the Lisp does: use `:read-only t` for slots that must stay valid.
 
 ## Interning
 
@@ -106,7 +122,7 @@ Redefining a record with other slots signals `record-redefinition`, with a `cont
 | CCL | CI | yes |
 | ABCL | CI | no: ABCL has no specialised float arrays, so those records fall back. Java `double[]` through the `java` package was 30 times slower than the fallback, so it is not used |
 
-Type checks on construction are as strict as the implementation's `defstruct`.
+Constructors signal a `type-error` for a value that is not of its field's type, on every Lisp (0.3.0). SBCL, CCL and ECL do that in `defstruct` itself; on ABCL and Miser the constructor checks, which costs about 70 ns for a record of three doubles on ABCL.
 
 ## Not yet
 
