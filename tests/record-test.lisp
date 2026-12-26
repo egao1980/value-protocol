@@ -12,10 +12,7 @@
     (ok (value= p (make-point :x 1d0 :y 2d0)))
     (ok (value= (make-point) (point 0d0 0d0)))
     (ok (equal '(x y) (record-fields 'point)))
-    (ok (signals (make-value-vector 'point 1 :initial-element 42) 'type-error))
-    ;; ABCL does not check slot types in struct constructors.
-    #-abcl
-    (ok (signals (apply (symbol-function (read-from-string "point")) (list 1 2)) 'type-error))))
+    (ok (signals (make-value-vector 'point 1 :initial-element 42) 'type-error))))
 
 (deftest no-writers
   (ng (fboundp '(setf point-x)))

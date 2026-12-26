@@ -212,7 +212,12 @@ in PLACE."
            (readers (loop for f in field-names collect (reader-name name f)))
            (slot-readers (loop for f in field-names collect (slot-reader-name name f)))
            (keyword-maker (sym name "MAKE-~A" name))
-           (raw-maker (if intern (sym name "%~A" name) name))
+           (checked (host-checks-slot-types-p))
+           (raw-maker (cond (intern (sym name "%~A" name))
+                            (checked name)
+                            (t (unchecked-name name))))
+           (checks (unless checked
+                     (type-check-forms (mapcar #'field-type fields) field-names)))
            (table (sym name "%~A-INTERNED" name))
            (predicate (sym name "~A-P" name))
            (equal (equal-name name))
@@ -229,7 +234,7 @@ in PLACE."
                            (:constructor ,raw-maker ,field-names)
                            ,@(unless intern
                                ;; no lambda list: #S needs a default constructor
-                               `((:constructor ,keyword-maker)))
+                               `((:constructor ,(if checked keyword-maker (unchecked-name keyword-maker)))))
                            (:predicate ,predicate)
                            (:copier nil))
            ,@(when documentation (list documentation))
@@ -263,28 +268,38 @@ in PLACE."
          (defmethod value-hash ((record ,name)) (,hash record))
          (defmethod value-record-p ((record ,name)) t)
          ;; interning
-         ,@(when intern
-             `((defvar ,table (make-intern-table))
-               (setf (get ',name 'intern-table) ,table)
-               (defun ,name ,field-names
-                 (interning (,table ,(hash-form info field-names) candidate)
-                   (and ,@(loop for f in fields
-                                for slot-reader in slot-readers
-                                collect (field-equal-form f `(,slot-reader candidate)
-                                                          (field-name f))))
-                   (,raw-maker ,@field-names)))
-               (defun ,keyword-maker (&key ,@(loop for f in fields
-                                                   collect (list (field-name f) (field-default f))))
-                 (,name ,@field-names))
-               (defmethod print-object ((record ,name) stream)
-                 (let ((values (list ,@(loop for r in slot-readers collect `(,r record)))))
-                   (cond ((not *print-readably*)
-                          (print-unreadable-object (record stream :type t)
-                            (format stream "~{~S~^ ~}" values)))
-                         (*read-eval*
-                          (format stream "#.~S"
-                                  (cons ',name (mapcar (lambda (v) (list 'quote v)) values))))
-                         (t (error 'print-not-readable :object record)))))))
+         ,@(cond
+             (intern
+              `((defvar ,table (make-intern-table))
+                (setf (get ',name 'intern-table) ,table)
+                (defun ,name ,field-names
+                  ,@checks
+                  (interning (,table ,(hash-form info field-names) candidate)
+                             (and ,@(loop for f in fields
+                                          for slot-reader in slot-readers
+                                          collect (field-equal-form f `(,slot-reader candidate)
+                                                                    (field-name f))))
+                             (,raw-maker ,@field-names)))
+                (defun ,keyword-maker (&key ,@(loop for f in fields
+                                                    collect (list (field-name f) (field-default f))))
+                  (,name ,@field-names))
+                (defmethod print-object ((record ,name) stream)
+                  (let ((values (list ,@(loop for r in slot-readers collect `(,r record)))))
+                    (cond ((not *print-readably*)
+                           (print-unreadable-object (record stream :type t)
+                             (format stream "~{~S~^ ~}" values)))
+                          (*read-eval*
+                           (format stream "#.~S"
+                                   (cons ',name (mapcar (lambda (v) (list 'quote v)) values))))
+                          (t (error 'print-not-readable :object record)))))))
+             ;; this Lisp's DEFSTRUCT constructors take any value: check in front
+             ((not checked)
+              `((defun ,name ,field-names
+                  ,@checks
+                  (,raw-maker ,@field-names))
+                (defun ,keyword-maker (&key ,@(loop for f in fields
+                                                    collect (list (field-name f) (field-default f))))
+                  (,name ,@field-names)))))
          ;; update
          (defun ,with (record &key ,@(loop for f in field-names
                                            for slot-reader in slot-readers

@@ -1,5 +1,5 @@
 (defsystem "value-protocol"
-  :version "0.2.7"
+  :version "0.3.0"
   :description "Immutable value records with structural equality and flat vector storage for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -12,6 +12,7 @@
                (:file "equality")
                (:file "table")
                (:file "vector")
+               (:file "struct")
                (:file "record"))
   :in-order-to ((test-op (test-op "value-protocol/tests"))))
 
@@ -21,6 +22,7 @@
   :serial t
   :components ((:file "package")
                (:file "record-test")
+               (:file "struct-test")
                (:file "vector-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
