@@ -6,9 +6,18 @@
 ;;; DEFINE-CHECKED-STRUCT signal on every Lisp: where the host checks, they
 ;;; expand to a plain DEFSTRUCT, elsewhere the constructors check.
 
-(defun host-checks-slot-types-p ()
-  "True where a DEFSTRUCT constructor refuses a value of the wrong type itself."
-  #+(or sbcl ccl ecl) t
+(defun host-checks-slot-types-p (name slots)
+  "True where the DEFSTRUCT constructors of NAME refuse a value of the wrong
+type themselves. CCL does, except for a slot whose type names the structure
+being defined: any NAME inside the SLOTS counts as that (at worst, one check too
+many). ECL gets the same rule, untested."
+  (declare (ignorable name slots))
+  #+sbcl t
+  #+(or ccl ecl) (labels ((inside-p (tree)
+                            (if (consp tree)
+                                (or (inside-p (car tree)) (inside-p (cdr tree)))
+                                (eq tree name))))
+                   (not (inside-p slots)))
   #-(or sbcl ccl ecl) nil)
 
 (defun type-check-forms (types values)
@@ -97,6 +106,6 @@ checked one. (SETF accessor) and #S(...) check only as far as the Lisp does."
     (check-type name symbol)
     (when (find :type options :key #'option-name)
       (error "DEFINE-CHECKED-STRUCT ~S: a (:TYPE ...) representation has no type to check." name))
-    (if (host-checks-slot-types-p)
+    (if (host-checks-slot-types-p name slots)
         `(defstruct ,name-and-options ,@slots)
         (checked-struct-form name options slots))))
