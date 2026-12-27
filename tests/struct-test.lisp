@@ -23,6 +23,14 @@
 (define-checked-struct (bare (:constructor nil))
   (x 0 :type fixnum))
 
+(define-checked-struct numeral
+  (degree 1 :type (integer 1 7) :read-only t)
+  (applied-to nil :type (or null numeral) :read-only t))
+
+(define-value-record chain
+  (label 0 :type fixnum)
+  (next nil :type (or null chain)))
+
 (defun call (name &rest arguments)
   "NAME applied at run time: the compiler sees no wrong constant."
   (apply (symbol-function name) arguments))
@@ -66,3 +74,11 @@
   (ok (signals (call 'make-token :id -1) 'type-error))
   (ok (signals (call 'note 7 0 4 64 0) 'type-error) "out of range")
   (ok (signals (call 'named 1 (point 1d0 2d0)) 'type-error) "a boxed field"))
+
+(deftest a-slot-of-the-type-being-defined-is-checked
+  ;; CCL leaves such a slot unchecked: the type is unknown while it compiles
+  (ok (make-numeral :degree 5 :applied-to (make-numeral :degree 2)))
+  (ok (signals (call 'make-numeral :applied-to "V") 'type-error))
+  (ok (chain 1 (chain 2 nil)))
+  (ok (signals (call 'chain 1 2) 'type-error))
+  (ok (signals (call 'make-chain :next 2) 'type-error)))

@@ -212,7 +212,7 @@ in PLACE."
            (readers (loop for f in field-names collect (reader-name name f)))
            (slot-readers (loop for f in field-names collect (slot-reader-name name f)))
            (keyword-maker (sym name "MAKE-~A" name))
-           (checked (host-checks-slot-types-p))
+           (checked (host-checks-slot-types-p name (mapcar #'third spec)))
            (raw-maker (cond (intern (sym name "%~A" name))
                             (checked name)
                             (t (unchecked-name name))))
